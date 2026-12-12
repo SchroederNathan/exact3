@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'bun:test';
-import { assertDeliveryPreserved, bundleJs, soundGate, pageSeams, protocolOf, stripRingFixture } from '../build.mjs';
+import { assertDeliveryPreserved, bundleJs, bundleScripts, soundGate, pageSeams, protocolOf, stripRingFixture } from '../build.mjs';
 import { devicePage } from './device-harness.mjs';
 
 // Each name is written only in the bridge's script, so a bundle built without the bridge that holds one
@@ -30,10 +30,11 @@ async function bundles(seed) {
     const source = seed === 'on' && name === './host.mjs' ? sources[name].replace(/\bBRIDGE\b/g, 'true') : sources[name];
     sources[name] = soundGate(source, false).replace('function encode(value, shape, bytes)', 'function encode(value, shape)');
   }
-  for (const kind of ['host', 'worker']) {
-    const { main } = await bundleJs(`./${kind}.mjs`, sources);
+  const scripts = await bundleScripts(sources, {});
+  assert.deepEqual(scripts.map(b => b.main.file), ['host.mjs', 'worker.mjs']);
+  for (const { main } of scripts) {
     const kept = NAMES.filter(name => main.code.includes(name));
-    assert.deepEqual(kept, [], `${kind}: a page with no bridge ships none of its script`);
+    assert.deepEqual(kept, [], `${main.file}: a page with no bridge ships none of its script`);
   }
 }
 test('a page with no bridge ships none of its script', () => bundles());
@@ -50,8 +51,7 @@ for (const capabilities of [[], ['bridge'], ['devices'], ['devices', 'pointerLoc
       sources['./worker.mjs'] = sources['./worker.mjs'].replace('/* BRIDGE_IMPORTS */', "import { decode } from './wire.mjs'; import { messagesIn } from './schema.mjs';");
     }
     for (const id of ['./host.mjs', './worker.mjs', './wire.mjs']) sources[id] = soundGate(sources[id], false, false, false, bridge);
-    const bundle = async (id, code = sources[id]) => (await bundleJs(id, { ...sources, [id]: code })).main.code;
-    const host = await bundle('./host.mjs'), worker = await bundle('./worker.mjs');
+    const [host, worker] = (await bundleScripts(sources, {})).map(b => b.main.code);
     const check = (h, w) => assertDeliveryPreserved(h, w, messages, ['open'], ['input'], { devices, bridge });
     check(host, worker);
 
@@ -59,7 +59,7 @@ for (const capabilities of [[], ['bridge'], ['devices'], ['devices', 'pointerLoc
     const refuse = async (id, from, to, reason) => {
       const changed = sources[id].replace(from, to);
       assert.notEqual(changed, sources[id]);
-      const broken = await bundle(id, changed);
+      const broken = (await bundleJs(id, { ...sources, [id]: changed })).main.code;
       assert.throws(() => id === './host.mjs' ? check(broken, worker) : check(host, broken), reason);
     };
     await refuse('./worker.mjs', "case 'input':", "case 'other':", /worker\.mjs lost .*input/);
@@ -111,6 +111,28 @@ for (const capabilities of [[], ['bridge'], ['devices'], ['devices', 'pointerLoc
     } finally { await page.game.close(); }
   });
 }
+
+const entries = Object.fromEntries(['host', 'embed', 'worker', 'worklet'].map(name =>
+  [`./${name}.mjs`, `export const name = '${name}';`]));
+
+function checkBundles(groups) {
+  assert.deepEqual(groups.map(chunks => chunks.map(c => c.file).sort()),
+    [['embed.mjs', 'host.mjs'], ['worker.mjs'], ['worklet.mjs']], 'unexpected entry grouping');
+}
+async function entryGroups() {
+  return (await bundleScripts(entries, { embed: true, heard: true })).map(b => b.chunks);
+}
+test('the embedded entry shares the host bundle and audio has its own worklet', async () => {
+  checkBundles(await entryGroups());
+});
+test('seeded: a separate embedded entry is refused', async () => {
+  const [host, worker, worklet] = await entryGroups();
+  assert.throws(() => checkBundles([...host.map(c => [c]), worker, worklet]), /unexpected entry grouping/);
+});
+test('seeded: a worklet bundled with the worker is refused', async () => {
+  const [host, worker, worklet] = await entryGroups();
+  assert.throws(() => checkBundles([host, [...worker, ...worklet]]), /unexpected entry grouping/);
+});
 
 async function unusedWasm(seed) {
   const { assertNoPublicationCode } = await import('../build.mjs');
