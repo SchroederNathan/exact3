@@ -185,13 +185,19 @@ impl PositionedBox {
                 {
                     space.available[axis] = Available::Definite(fill);
                 }
-                // A replaced box's automatic size is its natural size; only a
-                // non-replaced box without non-stretch self-alignment stretches between insets
-                // (CSS Position 3 §5.1 / CSS Box Alignment 3 §6.2).
-                if axis == 1
+                // Explicit stretch fixes the axis before ratio transfer. Normal
+                // alignment preserves a replaced box's natural dimensions.
+                let stretch = match abspos_self_alignment(s, cb_axis) {
+                    GridAlignment::Standard(AlignSelf::Stretch) => true,
+                    GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal) => {
+                        axis == 1
+                            && !s.leaf_sizing.is_replaced()
+                            && !(s.aspect_ratio.is_some() && space.fixed[0].is_some())
+                    }
+                    _ => false,
+                };
+                if stretch
                     && s.size[axis] == LengthValue::Auto
-                    && !s.leaf_sizing.is_replaced()
-                    && !has_non_stretch_abspos_alignment(s, cb_axis)
                     && !s.min_size[axis].is_intrinsic_keyword()
                     && !s.max_size[axis].is_intrinsic_keyword()
                 {
