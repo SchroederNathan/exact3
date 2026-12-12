@@ -126,6 +126,7 @@ pub mod account_origin;
 mod auth;
 mod canvas;
 pub mod delivery;
+mod motion;
 pub mod native_views;
 mod sdui;
 mod world;
@@ -724,7 +725,7 @@ fn build_at(
             || gesture_commits
             || opt.native_views
             || image_load
-            || refresh
+            || opt.refresh
         {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
@@ -748,6 +749,7 @@ fn build_at(
             || opt.transform
             || opt.scroll_edge
             || opt.refresh
+            || opt.motion
             || opt.native_tab_bar
             || image_load;
         if alerts {
@@ -786,6 +788,7 @@ fn build_at(
             || opt.material
             || opt.box_shadow
             || opt.transform
+            || opt.motion
             || opt.native_tab_bar
             || crate::selection::appearance(&plan);
         let plan_paints = crate::selection::emits_paint(&plan);
@@ -873,6 +876,7 @@ fn build_at(
             && !opt.box_shadow
             && !opt.scroll_edge
             && !opt.refresh
+            && !opt.motion
             && !opt.native_tab_bar
             && !hover
             && !visual_effects
@@ -1136,6 +1140,7 @@ fn build_at(
             transform: opt.transform,
             scroll_edge: opt.scroll_edge,
             refresh: opt.refresh,
+            motion: opt.motion,
             native_tab_bar: opt.native_tab_bar,
             custom_fonts: opt.custom_fonts,
             hover,
@@ -1276,16 +1281,7 @@ fn build_at(
         );
         fs::write(out.join("Scene.h"), scene_h).map_err(|e| e.to_string())?;
         fs::write(out.join("Scene.swift"), scene_swift).map_err(|e| e.to_string())?;
-        if own.is_tier2() {
-            fs::write(out.join("ExglWire.swift"), exact_scene::EXGL_SWIFT)
-                .map_err(|e| e.to_string())?;
-            sources.push(out.join("ExglWire.swift"));
-        }
-        if opt.box_shadow {
-            fs::write(out.join("ShadowWire.swift"), exact_scene::SHADOW_SWIFT)
-                .map_err(|e| e.to_string())?;
-            sources.push(out.join("ShadowWire.swift"));
-        }
+        motion::emit_wire_sources(&out, own.is_tier2(), opt.box_shadow, opt.motion, &mut sources)?;
         sources.extend([
             out.join("Scene.swift"),
             root().join("apple/swift/Applier.swift"),
@@ -1372,6 +1368,7 @@ fn build_at(
             transform: opt.transform,
             scroll_edge: opt.scroll_edge,
             refresh: opt.refresh,
+            motion: opt.motion,
             native_tab_bar: opt.native_tab_bar,
             custom_fonts: opt.custom_fonts,
             app_fonts: &opt.app_fonts,

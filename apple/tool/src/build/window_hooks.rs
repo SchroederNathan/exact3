@@ -456,6 +456,7 @@ pub(crate) struct OptionalHosts {
     pub uses_transform: bool,
     pub scroll_edge: bool,
     pub refresh: bool,
+    pub motion: bool,
     pub native_tab_bar: bool,
     pub custom_fonts: bool,
     pub app_fonts: Vec<String>,
@@ -500,16 +501,13 @@ pub(crate) fn select_optional_hosts(
     if material {
         sources.push(root.join("apple/glass/GlassHost.swift"));
     }
-    let uses_box_shadow = exact_core_link::plan_uses_box_shadow(plan);
-    let box_shadow = !canvas && (resident || uses_box_shadow);
-    if box_shadow {
-        sources.push(root.join("apple/shadow/BoxShadowHost.swift"));
-    }
-    let uses_transform = exact_core_link::plan_uses_translate(plan);
-    let transform = !canvas && (resident || uses_transform);
-    if transform {
-        sources.push(root.join("apple/transform/TransformHost.swift"));
-    }
+    let (box_shadow, transform, uses_transform, motion) = super::super::motion::select_visual_hosts(
+        plan,
+        canvas,
+        resident,
+        dynamic_core,
+        sources,
+    );
     let scroll_edge =
         !canvas && (resident || dynamic_core || exact_core_link::plan_uses_scroll_edge(plan));
     if scroll_edge {
@@ -554,6 +552,7 @@ pub(crate) fn select_optional_hosts(
         uses_transform,
         scroll_edge,
         refresh,
+        motion,
         native_tab_bar,
         custom_fonts,
         app_fonts,
