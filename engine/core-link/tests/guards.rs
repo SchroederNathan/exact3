@@ -298,3 +298,17 @@ fn a_product_shows_the_panel_its_route_selects() {
         .unwrap();
     assert_eq!(refused.missing.keys().collect::<Vec<_>>(), COMPUTED[1..]);
 }
+
+#[test]
+fn display_first_shows_the_tab_whose_first_entry_is_current() {
+    let panel = page(r#"display=(first(t.stack)?.name == some(top(nav).name) ? "flex" : "none")"#);
+    check_tab_switch(
+        exact_core_link::boot(&panel, 7, Default::default(), StyleColumn::Web).unwrap(),
+    );
+    let missing = WITHOUT
+        .in_column(StyleColumn::Web)
+        .admit_linked::<true, { WITHOUT.selection() }>(&panel)
+        .unwrap()
+        .missing;
+    assert_eq!(missing.keys().collect::<Vec<_>>(), COMPUTED);
+}

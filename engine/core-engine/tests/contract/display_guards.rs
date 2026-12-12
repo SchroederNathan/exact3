@@ -37,3 +37,10 @@ fn display_empty_guards_reflow_search_and_results_independently() {
         assert_eq!(check(&mut engine, y), (edit, refill));
     }
 }
+
+#[test]
+fn display_first_swaps_panels_when_the_list_empties_and_refills() {
+    super::check_display_swap(include_str!(
+        "../../../core-plan/tests/fixtures/display-first.contract"
+    ));
+}
