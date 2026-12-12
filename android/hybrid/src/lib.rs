@@ -13,6 +13,8 @@ use exact_loader::Loader;
 #[cfg(exact_native)]
 use exact_scene::{FieldHints, Gesture};
 use exact_scene::{Snapshot, Target};
+#[cfg(all(exact_native, exact_native_views))]
+use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap};
 
 mod core_engine;
@@ -34,6 +36,8 @@ mod jni_measure;
 #[cfg(exact_native)]
 mod material;
 mod measure;
+#[cfg(all(exact_native, exact_native_views))]
+pub mod native_views;
 #[cfg(exact_canvas_images)]
 pub mod symbols;
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -172,6 +176,10 @@ pub struct Session {
     pub(crate) snapshot_auth_epoch: u64,
     #[cfg(all(exact_native, exact_dialogs))]
     pub(crate) dialogs: dialogs::DialogHostState,
+    #[cfg(all(exact_native, exact_native_views))]
+    pub(crate) live_native_views: BTreeSet<u32>,
+    #[cfg(all(exact_native, exact_native_views))]
+    pub(crate) live_native_view_flags: BTreeMap<u32, (bool, bool)>,
     #[cfg(test)]
     seed_drop_quiet_interval: bool,
     #[cfg(test)]
@@ -361,6 +369,10 @@ impl Session {
                 dialog_commands_enabled,
                 ..Default::default()
             },
+            #[cfg(all(exact_native, exact_native_views))]
+            live_native_views: BTreeSet::new(),
+            #[cfg(all(exact_native, exact_native_views))]
+            live_native_view_flags: BTreeMap::new(),
             #[cfg(test)]
             seed_drop_quiet_interval: false,
             #[cfg(test)]

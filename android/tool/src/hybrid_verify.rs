@@ -58,6 +58,14 @@ const NATIVE_IN_APP_EXPORT: &str = "Java_exact_android_Native_createInApp";
 const DYNAMIC_PALETTE_NATIVE_CLASS: &str = "exact.android.DynamicPaletteNative";
 const DYNAMIC_PALETTE_HELPER_CLASS: &str = "exact.android.ExactDynamicPalette";
 const DYNAMIC_PALETTE_SYMBOL: &str = "Java_exact_android_DynamicPaletteNative_setDynamicPalette";
+const NATIVE_VIEW_HOST_CLASS: &str = "exact.android.ExactNativeViewHost";
+const NATIVE_VIEW_MODULE_CLASS: &str = "exact.android.ExactModule";
+const NATIVE_VIEW_INSTANCE_CLASS: &str = "exact.android.ExactNativeInstance";
+const NATIVE_VIEW_EVENTS_CLASS: &str = "exact.android.ExactNativeEvents";
+const NATIVE_VIEW_CONTAINER_CLASS: &str = "exact.android.ExactNativeContainer";
+const NATIVE_VIEW_ENTRY_CLASS: &str = "exact.android.app.GeneratedExactModuleEntry";
+const NATIVE_VIEW_CAPABILITY_SYMBOL: &str =
+    "Java_exact_android_ExactNativeViewHost_nativeCapability";
 const HYBRID_ACTIVITY: &str = "exact.android.ExactActivity";
 const HYBRID_MIN_SDK: u32 = 29;
 const WORLD_MIN_SDK: u32 = 33;
@@ -115,6 +123,7 @@ pub struct HybridVerifyOptions {
     pub unstripped_surface: Option<PathBuf>,
     pub allow_cleartext: bool,
     pub expect_dynamic_colours: bool,
+    pub expect_native_views: Option<bool>,
 }
 
 /// Verified byte breakdown of a signed hybrid or embedded-world APK.
@@ -201,7 +210,6 @@ impl HybridTools for LiveTools<'_> {
             &format!("read {entry_name} dynamic exports"),
         )
     }
-
     fn dynamic_symbols(&self, entry_name: &str, library: &[u8]) -> Result<String> {
         let path = self.extract(entry_name, library)?;
         run(
@@ -545,13 +553,104 @@ pub(crate) fn check_cleartext(tree: &str, allow_cleartext: bool) -> Result<()> {
     Ok(())
 }
 
-fn is_dex_entry(name: &str) -> bool {
+fn dex_entry_index(name: &str) -> Option<usize> {
     if name == "classes.dex" {
-        return true;
+        return Some(1);
     }
-    name.strip_prefix("classes")
-        .and_then(|rest| rest.strip_suffix(".dex"))
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    let digits = name.strip_prefix("classes")?.strip_suffix(".dex")?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let idx = digits.parse::<usize>().ok()?;
+    (idx >= 2).then_some(idx)
+}
+
+/// Parse `exact-android-tool verify-hybrid` CLI arguments, rejecting conflicting flags.
+pub fn parse_verify_hybrid_args(
+    rest: &[std::ffi::OsString],
+    usage: &str,
+) -> Result<HybridVerifyOptions> {
+    let Some(apk) = rest.first() else {
+        return Err(format!("missing APK path for verify-hybrid; {usage}"));
+    };
+    let mut opts = HybridVerifyOptions {
+        apk: PathBuf::from(apk),
+        ..Default::default()
+    };
+    let mut i = 1;
+    while i < rest.len() {
+        let flag = rest[i].to_str().unwrap_or("");
+        match flag {
+            "--app-dir" => {
+                i += 1;
+                opts.app_dir = Some(PathBuf::from(
+                    rest.get(i).ok_or("missing path after --app-dir")?,
+                ));
+            }
+            "--package" => {
+                i += 1;
+                opts.package_override = Some(
+                    rest.get(i)
+                        .and_then(|s| s.to_str())
+                        .ok_or("missing package after --package")?
+                        .to_owned(),
+                );
+            }
+            "--expect-world" => {
+                i += 1;
+                let name = rest
+                    .get(i)
+                    .and_then(|s| s.to_str())
+                    .ok_or("missing world name after --expect-world")?
+                    .to_owned();
+                opts.world_override = Some(Some(name));
+            }
+            "--no-world" => {
+                opts.world_override = Some(None);
+            }
+            "--expect-native-views" => {
+                if opts.expect_native_views == Some(false) {
+                    return Err(
+                        "conflicting verify-hybrid flags: --expect-native-views and --no-native-views"
+                            .into(),
+                    );
+                }
+                opts.expect_native_views = Some(true);
+            }
+            "--no-native-views" => {
+                if opts.expect_native_views == Some(true) {
+                    return Err(
+                        "conflicting verify-hybrid flags: --expect-native-views and --no-native-views"
+                            .into(),
+                    );
+                }
+                opts.expect_native_views = Some(false);
+            }
+            "--unstripped-android" => {
+                i += 1;
+                opts.unstripped_android = Some(PathBuf::from(
+                    rest.get(i)
+                        .ok_or("missing path after --unstripped-android")?,
+                ));
+            }
+            "--unstripped-surface" => {
+                i += 1;
+                opts.unstripped_surface = Some(PathBuf::from(
+                    rest.get(i)
+                        .ok_or("missing path after --unstripped-surface")?,
+                ));
+            }
+            "--allow-cleartext" => {
+                opts.allow_cleartext = true;
+            }
+            "--expect-dynamic-colours" => {
+                opts.expect_dynamic_colours = true;
+            }
+            other => return Err(format!("unknown verify-hybrid flag {other:?}; {usage}")),
+        }
+        i += 1;
+    }
+    Ok(opts)
 }
 
 fn valid_bundled_asset_rel(name: &str) -> Option<&str> {
@@ -617,10 +716,12 @@ pub(crate) fn verify_hybrid_with(
     tools: &dyn HybridTools,
 ) -> Result<HybridSizes> {
     // Stage 1: pre-strip symbol audit on private unstripped .so copies.
+    let mut unstripped_android_symbols: Option<String> = None;
     if let Some(unstripped_android) = &options.unstripped_android {
         let symbols = tools.unstripped_symbols(HYBRID_LIB, unstripped_android)?;
         verify::no_driver(&symbols)?;
         check_dynamic_colour_symbols(options.expect_dynamic_colours, &symbols)?;
+        unstripped_android_symbols = Some(symbols);
     }
     if let Some(world) = expected.world.as_deref() {
         if let Some(unstripped_surface) = &options.unstripped_surface {
@@ -654,7 +755,7 @@ pub(crate) fn verify_hybrid_with(
     };
     let mut android_lib: Option<&[u8]> = None;
     let mut surface_lib: Option<&[u8]> = None;
-    let mut dex_entries: Vec<&[u8]> = Vec::new();
+    let mut dex_entries: Vec<(usize, &[u8])> = Vec::new();
     let mut plan_bytes: Option<&[u8]> = None;
     let mut vectors_bytes: Option<&[u8]> = None;
     let mut ibc_bytes: Option<&[u8]> = None;
@@ -771,12 +872,12 @@ pub(crate) fn verify_hybrid_with(
                 }
                 sizes.plan += len;
             }
-            name if is_dex_entry(name) => {
+            name if dex_entry_index(name).is_some() => {
                 if item.method != 0 {
                     return Err(format!("{name} must be stored uncompressed (zip -0)"));
                 }
                 sizes.dex += len;
-                dex_entries.push(item.data);
+                dex_entries.push((dex_entry_index(name).unwrap(), item.data));
             }
             HYBRID_LIB => {
                 if item.method != 0 {
@@ -922,6 +1023,22 @@ pub(crate) fn verify_hybrid_with(
         return Err("required hybrid APK entries are missing".into());
     }
 
+    // Validate canonical contiguous DEX numbering (classes.dex, classes2.dex, ...) and every DEX
+    // entry up front, collecting all defined classes (P13 fail-closed).
+    dex_entries.sort_by_key(|&(idx, _)| idx);
+    for (pos, &(idx, _)) in dex_entries.iter().enumerate() {
+        if idx != pos + 1 {
+            return Err(
+                "hybrid APK DEX entries must be canonical contiguous classes.dex, classes2.dex, ..."
+                    .into(),
+            );
+        }
+    }
+    let mut dex_classes = HashSet::new();
+    for &(_, dex) in &dex_entries {
+        game::collect_dex_classes(dex, &mut dex_classes)?;
+    }
+
     // Fail-closed app.plan / app.ibc / IbexNative DEX & ELF P9 parity.
     let android_exports_raw = tools.exported(HYBRID_LIB, android_lib.unwrap())?;
     let android_exports: HashSet<&str> = android_exports_raw
@@ -931,10 +1048,12 @@ pub(crate) fn verify_hybrid_with(
     if let Some(vb) = vectors_bytes {
         validate_vectors_bin(vb)?;
     }
-    if let Some(pb) = plan_bytes {
-        let plan = exact_plan::Plan::decode(pb)
-            .map_err(|e| format!("{HYBRID_PLAN} decode failed: {e}"))?;
-        let needs_vectors = exact_core_link::plan_uses_vectors(&plan);
+    let raw_plan = plan_bytes.ok_or("required hybrid APK entries are missing")?;
+    let decoded_plan = exact_plan::Plan::decode(raw_plan)
+        .map_err(|e| format!("{HYBRID_PLAN} decode failed: {e}"))?;
+    {
+        let plan = &decoded_plan;
+        let needs_vectors = exact_core_link::plan_uses_vectors(plan);
         if needs_vectors {
             let Some(vb) = vectors_bytes else {
                 return Err(format!(
@@ -942,7 +1061,7 @@ pub(crate) fn verify_hybrid_with(
                 ));
             };
             let baked =
-                exact_vector::bake(&plan).map_err(|e| format!("bake vectors check failed: {e}"))?;
+                exact_vector::bake(plan).map_err(|e| format!("bake vectors check failed: {e}"))?;
             if vb != baked.as_slice() {
                 return Err(format!(
                     "{HYBRID_VECTORS} does not match canonical bake of {HYBRID_PLAN}"
@@ -953,10 +1072,8 @@ pub(crate) fn verify_hybrid_with(
                 "{HYBRID_VECTORS} present on non-vector plan (violates P9)"
             ));
         }
-        let needs_ibc = exact_core_plan::has_app_sources(&plan);
-        let has_ibex_native_class = dex_entries
-            .iter()
-            .any(|dex| game::defines(dex, IBEX_NATIVE_CLASS).is_ok());
+        let needs_ibc = exact_core_plan::has_app_sources(plan);
+        let has_ibex_native_class = dex_classes.contains(IBEX_NATIVE_CLASS);
         if needs_ibc {
             let Some(ibc) = ibc_bytes else {
                 return Err(format!(
@@ -1020,18 +1137,21 @@ pub(crate) fn verify_hybrid_with(
     check_platform_needed(HYBRID_LIB, &android_dyn)?;
     let android_dynsym = tools.dynamic_symbols(HYBRID_LIB, android_lib.unwrap())?;
     check_dynamic_colour_symbols(options.expect_dynamic_colours, &android_dynsym)?;
-
-    // Strict fail-closed DEX table & class-definition P9 isolation / presence checks.
-    let mut has_world_surface_class = false;
-    let mut has_world_glyphs_class = false;
-    let mut has_dynamic_palette_class = false;
-    let mut has_dynamic_helper_class = false;
-    for dex in &dex_entries {
-        has_world_surface_class |= game::defines_checked(dex, WORLD_SURFACE_CLASS)?;
-        has_world_glyphs_class |= game::defines_checked(dex, WORLD_GLYPHS_CLASS)?;
-        has_dynamic_palette_class |= game::defines_checked(dex, DYNAMIC_PALETTE_NATIVE_CLASS)?;
-        has_dynamic_helper_class |= game::defines_checked(dex, DYNAMIC_PALETTE_HELPER_CLASS)?;
+    let (mut shipped_has_nv_capability, mut shipped_leaked_nv_symbol) = (false, None::<&str>);
+    for (ty, sym) in android_dynsym.lines().filter_map(parse_nm_symbol_line) {
+        if sym == NATIVE_VIEW_CAPABILITY_SYMBOL {
+            shipped_leaked_nv_symbol.get_or_insert(sym);
+            shipped_has_nv_capability |= matches!(ty, 'T' | 'W');
+        } else if sym.starts_with("Java_exact_android_ExactNativeViewHost_") {
+            shipped_leaked_nv_symbol.get_or_insert(sym);
+        }
     }
+
+    // Strict fail-closed DEX class-definition P9 isolation / presence checks.
+    let has_world_surface_class = dex_classes.contains(WORLD_SURFACE_CLASS);
+    let has_world_glyphs_class = dex_classes.contains(WORLD_GLYPHS_CLASS);
+    let has_dynamic_palette_class = dex_classes.contains(DYNAMIC_PALETTE_NATIVE_CLASS);
+    let has_dynamic_helper_class = dex_classes.contains(DYNAMIC_PALETTE_HELPER_CLASS);
     if options.expect_dynamic_colours && !has_dynamic_palette_class {
         return Err(format!(
             "dynamic-colour APK DEX is missing {DYNAMIC_PALETTE_NATIVE_CLASS}"
@@ -1046,6 +1166,101 @@ pub(crate) fn verify_hybrid_with(
         return Err(format!(
             "non-dynamic-colour APK DEX leaked {leaked} (violates P9 zero-cost isolation)"
         ));
+    }
+
+    // Native-view P9 isolation / presence check (LLP 1024).
+    let uses_native_views = exact_core_link::plan_uses_native_views(&decoded_plan);
+    if let Some(expected_nv) = options.expect_native_views {
+        if uses_native_views != expected_nv {
+            return Err(format!(
+                "plan native-view usage ({uses_native_views}) disagrees with verify-hybrid expectation ({expected_nv})"
+            ));
+        }
+    }
+    let nv_required_classes = [
+        NATIVE_VIEW_HOST_CLASS,
+        NATIVE_VIEW_MODULE_CLASS,
+        NATIVE_VIEW_INSTANCE_CLASS,
+        NATIVE_VIEW_EVENTS_CLASS,
+        NATIVE_VIEW_CONTAINER_CLASS,
+        "exact.android.ExactModuleEntry",
+        NATIVE_VIEW_ENTRY_CLASS,
+    ];
+    if uses_native_views {
+        for required in nv_required_classes {
+            if !dex_classes.contains(required) {
+                return Err(format!("native-view APK DEX is missing {required}"));
+            }
+        }
+        if !shipped_has_nv_capability {
+            return Err(format!(
+                "native-view {HYBRID_LIB} is missing dynamic export {NATIVE_VIEW_CAPABILITY_SYMBOL}; rebuild with --cfg exact_native_views"
+            ));
+        }
+        if let Some(symbols) = unstripped_android_symbols.as_deref() {
+            if !symbols.contains("exact_android::native_views::") {
+                return Err(
+                    "native-view libexact_android.so is missing exact_android::native_views symbols; rebuild with --cfg exact_native_views"
+                        .into(),
+                );
+            }
+        }
+    } else {
+        let leaked = dex_classes.iter().find(|c| {
+            [
+                NATIVE_VIEW_HOST_CLASS,
+                NATIVE_VIEW_MODULE_CLASS,
+                NATIVE_VIEW_INSTANCE_CLASS,
+                NATIVE_VIEW_EVENTS_CLASS,
+                NATIVE_VIEW_CONTAINER_CLASS,
+                NATIVE_VIEW_ENTRY_CLASS,
+                "exact.android.ExactNativeViewHostStubKt",
+                "exact.android.ExactModuleEntry",
+                "exact.android.ExactModuleContext",
+                "exact.android.ExactTicket",
+                "exact.android.ExactFrameTick",
+                "exact.android.ExactReply",
+                "exact.android.ExactNativeFactory",
+                "exact.android.ExactNativeApiKt",
+                "exact.android.ExactNativeViewHostKt",
+                "exact.android.ExactNativeViewWireKt",
+                "exact.android.NativeViewGeometryKt",
+                "exact.android.NativeViewBackdropKt",
+                "exact.android.NativeViewSpec",
+                "exact.android.SharedNativeModuleState",
+                "exact.android.NativeViewProjection",
+                "exact.android.ParsedNativeViewTail",
+                "exact.android.NativeAffine2D",
+                "exact.android.NativeContainerAxMode",
+                "exact.android.BackdropClipOutScratch",
+                "exact.android.SceneOverflowIndex",
+                "exact.android.OcclusionSyncCache",
+                "exact.android.OcclusionSyncCacheKt",
+            ]
+            .iter()
+            .any(|f| {
+                c.strip_prefix(f)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
+            })
+        });
+        if let Some(leaked) = leaked {
+            return Err(format!(
+                "non-native-view APK DEX leaked {leaked} (violates P9 zero-native-view isolation)"
+            ));
+        }
+        if let Some(leaked_sym) = shipped_leaked_nv_symbol {
+            return Err(format!(
+                "non-native-view {HYBRID_LIB} leaked dynamic symbol {leaked_sym} (violates P9 zero-native-view isolation)"
+            ));
+        }
+        if let Some(symbols) = unstripped_android_symbols.as_deref() {
+            if symbols.contains("exact_android::native_views::") {
+                return Err(
+                    "non-native-view libexact_android.so leaked exact_android::native_views symbols (violates P9 zero-native-view isolation)"
+                        .into(),
+                );
+            }
+        }
     }
 
     if let Some(world) = &expected.world {

@@ -24,6 +24,7 @@ internal class ExactDialogHost(
     @Suppress("UNUSED_PARAMETER") onScrollReport: (ExactCanvasView, Int, Float) -> Unit,
     @Suppress("UNUSED_PARAMETER") onGestureCommit: (ExactCanvasView, Long, Int, Int, Int, String) -> Unit,
     @Suppress("UNUSED_PARAMETER") onCreateSheetFieldHost: (FrameLayout, ExactCanvasView?, () -> Boolean) -> ExactFieldHost,
+    @Suppress("UNUSED_PARAMETER") onCreateSheetNativeViewHost: ((FrameLayout, ExactCanvasView) -> NativeViewHostSlot?)? = null,
     @Suppress("UNUSED_PARAMETER") onSheetLocalScroll: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onCaptureHostFieldFocus: () -> ExactFieldHost.SavedFieldFocus? = { null },
     @Suppress("UNUSED_PARAMETER") onCaptureHostAxFocus: () -> Long = { 0L },
@@ -32,6 +33,7 @@ internal class ExactDialogHost(
     @Suppress("UNUSED_PARAMETER") onSurfaceActivityChanged: () -> Unit = {},
 ) {
     fun clear() {}
+    fun resetNativeViews() {}
     fun isDialogOpen(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
     fun hasDesiredOpenDialog(): Boolean = false
     fun hasOpenDialog(): Boolean = false

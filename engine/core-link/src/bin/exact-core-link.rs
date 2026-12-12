@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-app-sources --has-video --has-transforms --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-app-sources --has-video --has-transforms --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --has-native-views --tier2-text --has-paragraphs"
         );
         process::exit(2);
     }
@@ -28,6 +28,7 @@ fn main() {
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
                 "--has-routes" => plan.router.is_some(),
+                "--has-native-views" => exact_core_link::plan_uses_native_views(&plan),
                 "--has-tier2" => exact_core_link::plan_needs_tier2_text(&plan),
                 "--tier2-text" => {
                     let promotions = exact_core_link::plan_tier2_text_promotions(&plan);

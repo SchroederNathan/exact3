@@ -90,6 +90,11 @@ impl Session {
         self.sent_scopes.clear();
         #[cfg(all(exact_dynamic_colours, exact_native, exact_scene_admission))]
         self.dynamic_colours.accent_text_nodes.clear();
+        #[cfg(all(exact_native, exact_native_views))]
+        {
+            self.live_native_views.clear();
+            self.live_native_view_flags.clear();
+        }
     }
 
     /// Acknowledge the currently in-flight delta once Kotlin has applied it on the UI thread (`LLP 1247.000` D1).

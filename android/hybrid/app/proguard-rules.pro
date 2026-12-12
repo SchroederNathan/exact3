@@ -50,3 +50,13 @@
 -keep class dev.exact.shell.ExactWorldGlyphs {
     *;
 }
+-keep class exact.android.ExactNativeViewHost
+-keep class exact.android.ExactModule
+-keep class exact.android.ExactNativeInstance
+-keep class exact.android.ExactNativeEvents
+-keep interface exact.android.ExactModuleEntry {
+    *;
+}
+-keep class exact.android.app.GeneratedExactModuleEntry {
+    public <init>();
+}

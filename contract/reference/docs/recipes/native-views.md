@@ -37,11 +37,75 @@ public final class VideoViewHost: ExactNativeView, @unchecked Sendable {
   refuses unknown attributes); app-declared module tags pass string props and standard box
   attributes and events (`press`, `change`, `hover`, `focus`, `blur`, `keydown`, `submit`,
   `load`, `message`).
-- **Measurement:** `measure(maxWidth:maxHeight:)` reads only published snapshot state and never
+- **Measurement:** Apple `measure(maxWidth:maxHeight:)` reads only published snapshot state and never
   blocks on main or acquires a door reservation (`P2`).
-- **Commands:** mutations enter `@MainActor apply(command:)` through `ViewCommandEnvelope` with
+- **Commands:** Apple mutations enter `@MainActor apply(command:)` through `ViewCommandEnvelope` with
   `commandSeq`, `viewId`, `incarnation`, `requiredMountRevision`, and `ViewReplayPolicy`.
 - **Sessions and driving:** drive screens containing native views via `exact dev ios` (toggle
-  logs with `l`) or `exact open ios /` and `exact press ios <test-id>`.
-- **Zero cost when unused (`P9`):** native view link units enter only through the generated
-  registry when declared by the app.
+  logs with `l`) or `exact open ios /` and `exact press ios <test-id>`, and build Android APKs with
+  `./android/hybrid/build.sh <app-dir>`.
+- **Zero cost when unused (`P9`):** native view link units enter only when declared by the app
+  (on Android, without `--cfg exact_native_views` the Rust `EXNV` encoder and native-view Kotlin
+  sources are omitted while `ExactNativeViewHostStub` satisfies host call sites; `verify-hybrid
+  --no-native-views` refuses any leaked native-view class or `.dynsym` export).
+- **Android underlay compositing:** Android mounts each native view in an underlay `FrameLayout`
+  behind the hardware-layered canvas so overlays paint and hit-test above it. Solid, rounded,
+  transformed, and clipped ancestor and earlier-sibling backgrounds (including isolated earlier
+  translucent sibling groups) composite behind translucent native views in scene order while
+  punching out overlapping earlier native views and `<video>` underlays, native-view borders
+  render inside the container's own opacity group via the shared border painter, and opaque later
+  siblings (including provably opaque native views) inside a shared translucent ancestor (to full
+  scene depth, including clipped rounded and rotated shapes) are masked out of the underlay group. Earlier siblings' text, images, and
+  SVGs directly behind a transparent native view, rotated clipping containers over a sibling
+  cutout, and semi-transparent overlays inside a translucent ancestor group remain bounded by
+  Android's two-View underlay model because sibling `View`s cannot share one GPU `saveLayer`.
+
+On Android hybrid builds (`android/hybrid/build.sh`), app-owned native views live in
+`modules/android/*.kt` and compile in an isolated Kotlin module (`-module-name exact-app-modules`)
+so app code uses its own package without colliding with host names or accessing `internal` host
+APIs. Import `exact.android.*`, subclass `ExactModule` and `ExactNativeInstance`, register each
+hyphenated tag with `ExactNativeFactory.of`, and expose one top-level
+`exactModule(context: ExactModuleContext): ExactModule`. Android fails closed (`P13`) on missing
+factories, malformed props, or throwing `create`/`setProps` (refusing an incremental revision for
+whole recovery, and throwing on a whole-revision or repeated failure) rather than silently skipping
+the view:
+
+```kotlin
+package myapp.views
+
+import android.widget.TextView
+import exact.android.ExactModule
+import exact.android.ExactModuleContext
+import exact.android.ExactNativeEvents
+import exact.android.ExactNativeFactory
+import exact.android.ExactNativeInstance
+
+class BadgeModule(context: ExactModuleContext) : ExactModule(context) {
+    override val views = mapOf(
+        "badge-card" to ExactNativeFactory.of<BadgeModule> { mod, props, events ->
+            BadgeCardInstance(mod, props, events)
+        },
+    )
+}
+
+class BadgeCardInstance(
+    mod: BadgeModule,
+    initialProps: Map<String, String>,
+    events: ExactNativeEvents,
+) : ExactNativeInstance(events) {
+    override val view = TextView(mod.androidContext).apply {
+        setOnClickListener { events.message(text.toString()) }
+    }
+
+    init {
+        setProps(initialProps)
+        events.load()
+    }
+
+    override fun setProps(props: Map<String, String>) {
+        view.text = props["label"].orEmpty()
+    }
+}
+
+fun exactModule(context: ExactModuleContext): ExactModule = BadgeModule(context)
+```

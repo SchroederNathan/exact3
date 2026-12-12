@@ -1,0 +1,31 @@
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_native_views' cargo test -p exact-android --test native_views jvm_native_view_host_suite_runs -- --ignored --nocapture"
+builds = "Compiles exact-android native-view tests and executes tests/jvm/NativeViewHostTest.kt via kotlinc and java against android.jar with exact_scene::NativeEvent ordinals."
+exclusive = ["build-directory"]
+unavailable_exit = 77
+gate = false
+package = "exact-android"
+paths = [
+    "android/hybrid/app/src/main/java/exact/android/CanvasAccessibility.kt",
+    "android/hybrid/app/src/main/java/exact/android/CanvasHitTest.kt",
+    "android/hybrid/app/src/main/java/exact/android/CanvasMotion.kt",
+    "android/hybrid/app/src/main/java/exact/android/CanvasTouchMath.kt",
+    "android/hybrid/app/src/main/java/exact/android/ExactNativeViewHostStub.kt",
+    "android/hybrid/app/src/main/java/exact/android/ExactTransformsStub.kt",
+    "android/hybrid/app/src/main/java/exact/android/LiveRegionTracker.kt",
+    "android/hybrid/app/src/main/java/exact/android/ParagraphStub.kt",
+    "android/hybrid/app/src/main/java/exact/android/Scene.kt",
+    "android/hybrid/app/src/main/java/exact/android/SceneMetadata.kt",
+    "android/hybrid/app/src/main/java/exact/android/SceneOcclusion.kt",
+    "android/hybrid/app/src/main/java/exact/android/nativeviews",
+    "android/hybrid/tests/jvm/NativeViewHardeningTest.kt",
+    "android/hybrid/tests/jvm/NativeViewHostLifecycleTest.kt",
+    "android/hybrid/tests/jvm/NativeViewHostTest.kt",
+    "android/hybrid/tests/jvm/NativeViewOcclusionAndLifecycleTest.kt",
+    "android/hybrid/tests/jvm/nv_stubs",
+    "android/hybrid/tests/jvm/stubs",
+    "android/hybrid/tests/native_views.rs",
+    "android/hybrid/tests/wire",
+    "scene",
+]
+requires = ['''command -v java >/dev/null 2>&1 && command -v javac >/dev/null 2>&1 && v=$(javac -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p' | head -n 1) && [ -n "$v" ] && [ "$v" -ge 17 ] || exit 1; k="${KOTLINC:-/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc}"; if [ ! -x "$k" ]; then if [ -x "$HOME/.local/kotlinc/bin/kotlinc" ]; then k="$HOME/.local/kotlinc/bin/kotlinc"; else k=$(command -v kotlinc 2>/dev/null || true); fi; fi; [ -x "$k" ] || exit 1; kdir=$(dirname "$(dirname "$k")"); [ -f "$kdir/lib/kotlin-stdlib.jar" ] || [ -f "$kdir/libexec/lib/kotlin-stdlib.jar" ] || [ -n "${KOTLIN_STDLIB:-}" ] || exit 1; for r in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do [ -n "$r" ] || continue; for j in "$r"/platforms/android-*/android.jar; do [ -f "$j" ] || continue; a=$(basename "$(dirname "$j")" | sed -n 's/^android-\([0-9][0-9]*\).*/\1/p'); [ -n "$a" ] && [ "$a" -ge 36 ] && exit 0; done; done; exit 1''']
+reason = "Runs the Android native-view Kotlin JVM regression suite (EXNV strict decoding, RFC 8259 JSON props, ExactModuleContext re-entrant scheduling, sheet override geometry, growable paint-order traversal, and CanvasAccessibility exclusion) with wire ordinals derived from exact_scene."

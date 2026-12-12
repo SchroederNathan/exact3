@@ -60,6 +60,7 @@ class ExactActivity : Activity() {
     private lateinit var canvasView: ExactCanvasView
     private lateinit var fieldHost: ExactFieldHost
     private lateinit var videoHost: ExactVideoHost
+    private var nativeViewHost: NativeViewHostSlot? = null
     private lateinit var dialogHost: ExactDialogHost
     private lateinit var measurer: TextMeasurer
     private lateinit var fonts: ExactFontRegistry
@@ -295,6 +296,7 @@ class ExactActivity : Activity() {
                 syncNativeFields()
                 syncSceneImages()
                 if (::videoHost.isInitialized) videoHost.sync()
+                if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.syncNativeViewHost()
             },
         )
         canvasView.isDarkMode = darkMode
@@ -344,11 +346,26 @@ class ExactActivity : Activity() {
         videoHost = ExactVideoHost(this, rootLayout, scene, canvasView, preloadCache::rewriteOrigin)
         scene.videoTailHook = { buf -> videoHost.applyTail(buf) }
         scene.videoClearHook = { hardReset -> if (hardReset) videoHost.resetAll() else videoHost.clear() }
+        if (EXACT_NATIVE_VIEWS_ENABLED) {
+            nativeViewHost = createNativeViewHostSlot(
+                context = this,
+                packageName = packageName,
+                rootLayout = rootLayout,
+                scene = scene,
+                canvasView = canvasView,
+                onNativeEvent = { rev, node, gen, wireKind, payload ->
+                    dispatchGestureCommitOnOwner(canvasView, rev, node, gen, wireKind, payload)
+                },
+                onHardResetSheets = { if (::dialogHost.isInitialized) dialogHost.resetNativeViews() },
+            )
+        }
         dialogHost = ExactDialogHost(
             activity = this,
             scene = scene,
             measurer = measurer,
-            images = images, vectors = vectors, themeState = themeState,
+            images = images,
+            vectors = vectors,
+            themeState = themeState,
             owner = owner,
             handleProvider = { sessionHandle },
             nowMsProvider = ::nowMs,
@@ -357,6 +374,13 @@ class ExactActivity : Activity() {
             onScrollReport = ::dispatchScrollReportOnOwner,
             onGestureCommit = ::dispatchGestureCommitOnOwner,
             onCreateSheetFieldHost = ::createFieldHost,
+            onCreateSheetNativeViewHost = if (EXACT_NATIVE_VIEWS_ENABLED) {
+                nativeViewHost?.let { host ->
+                    { card, cv -> host.createSheetNativeViewHostSlot(card, cv) }
+                }
+            } else {
+                null
+            },
             onSheetLocalScroll = { syncSceneImages() },
             onCaptureHostFieldFocus = { if (::fieldHost.isInitialized) fieldHost.focusedField() else null },
             onCaptureHostAxFocus = { canvasView.focusedAccessibilityTarget() },
@@ -385,6 +409,12 @@ class ExactActivity : Activity() {
         if (videoHost.enabled) {
             canvasView.videoAncestorCheck = { id -> videoHost.isVideoAncestor(id) }
             canvasView.videoPreLayerPunch = videoHost::punchVideoDescendants
+            if (EXACT_NATIVE_VIEWS_ENABLED) {
+                canvasView.videoVisibleCheck = videoHost::isVideoVisible
+                canvasView.videoLiveSpecCheck = videoHost::hasLiveVideoSpec
+                canvasView.videoSpecAncestorCheck = videoHost::isAnyVideoSpecAncestor
+                canvasView.setVideoTransformListener { videoHost.sync() }
+            }
         }
         setContentView(rootLayout)
         canvasView.requestFocus()
@@ -621,6 +651,7 @@ class ExactActivity : Activity() {
         if (::fieldHost.isInitialized) fieldHost.clearPredictiveBackTransform()
         if (::dialogHost.isInitialized) dialogHost.onPausePredictiveBack()
         if (::videoHost.isInitialized) videoHost.onPause()
+        if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onPauseNativeViewHost()
         worldHost.onPause()
         super.onPause()
     }
@@ -636,6 +667,7 @@ class ExactActivity : Activity() {
             canvasView.onSurfaceActivityChanged(canvasView.isAnnouncementSurfaceActive())
         }
         if (::videoHost.isInitialized) videoHost.onResume()
+        if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onResumeNativeViewHost()
         worldHost.onResume()
         deadlineWake.onResume()
         syncDynamicPalette()
@@ -1113,14 +1145,19 @@ class ExactActivity : Activity() {
                 if (activityDestroyed) return@runOnUiThread
                 canvasView.syncAccessibilityTrackingBeforeDelta()
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
-                val applied = try {
+                val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
+                var applied = try {
                     scene.applyDelta(delta)
                     true
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
                     if (::dialogHost.isInitialized) dialogHost.cancelPredictiveBackImmediate()
-                    scene.resetOnDecodeFailure()
+                    if (EXACT_NATIVE_VIEWS_ENABLED && nvHost != null) {
+                        nvHost.runNativeViewDecodeFailureReset { scene.resetOnDecodeFailure() }
+                    } else {
+                        scene.resetOnDecodeFailure()
+                    }
                     syncBackCallback()
                     if (whole || consecutiveDecodeFailures >= 1) {
                         throw e
@@ -1128,19 +1165,33 @@ class ExactActivity : Activity() {
                     consecutiveDecodeFailures++
                     false
                 }
+                if (applied && nvHost != null) {
+                    val err = nvHost.publishNativeViewScene(
+                        rev = rev,
+                        whole = whole,
+                        onCanvasUpdated = { canvasView.syncGesturesFromScene() },
+                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode) },
+                    )
+                    if (err != null) {
+                        if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
+                        if (::dialogHost.isInitialized) dialogHost.cancelPredictiveBackImmediate()
+                        syncBackCallback()
+                        if (whole || consecutiveDecodeFailures >= 1) throw err
+                        consecutiveDecodeFailures++
+                        applied = false
+                    }
+                }
                 if (applied) {
                     consecutiveDecodeFailures = 0
                     syncSceneImages()
                     if (::videoHost.isInitialized) {
                         videoHost.sync()
                     }
-                    // Sync gesture transforms before dialog sync so dismissing the last dialog
-                    // reactivates canvas accessibility against current gesture/reorder visibility.
-                    canvasView.syncGesturesFromScene()
-                    // Synchronize dialogs before main fields so `dialogHost.hasOpenDialog()`
-                    // reflects the current delta before field accessibility events gate on it.
-                    if (::dialogHost.isInitialized) {
-                        dialogHost.sync(darkMode)
+                    if (nvHost == null) {
+                        // Preserve exact plain-app publication order (images -> video -> gestures
+                        // -> dialogs -> fields) when native views are compiled out.
+                        canvasView.syncGesturesFromScene()
+                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode)
                     }
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
@@ -1178,6 +1229,7 @@ class ExactActivity : Activity() {
                             drainOwner(settledFlightSeq = flightSeq)
                         }
                     }
+                    if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.flushPendingNativeViewEvents()
                 } else {
                     owner.post {
                         val cur = sessionHandle
@@ -1287,7 +1339,11 @@ class ExactActivity : Activity() {
     override fun onDestroy() {
         deadlineWake.onDestroy()
         if (::dialogHost.isInitialized) dialogHost.onDestroy()
-        if (::videoHost.isInitialized) videoHost.onDestroy()
+        if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
+        if (::videoHost.isInitialized) {
+            if (EXACT_NATIVE_VIEWS_ENABLED) canvasView.setVideoTransformListener(null)
+            videoHost.onDestroy()
+        }
         worldHost.onDestroy()
         foldBridge?.stop()
         foldBridge = null

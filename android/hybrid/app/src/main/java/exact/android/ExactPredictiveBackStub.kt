@@ -80,6 +80,7 @@ internal class PredictiveBackController {
     val commitExitProgress: Float = 0f
 
     fun isIncomingNode(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
+    fun anyIncomingMatches(@Suppress("UNUSED_PARAMETER") predicate: (Int) -> Boolean): Boolean = false
     fun isBypassCacheNode(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
 
     fun onStarted(
