@@ -324,7 +324,7 @@ extension SessionView {
       guard let view = views[id] else { continue }
       let row: ExactSceneCovered? = s.row(id, .covered)
       worked("visibility", id)
-      let hidden = row?.whole == 1
+      let hidden = row?.whole == 1 || isHiddenMaterialChildHook(self, id)
       if view.isHidden != hidden { view.isHidden = hidden }
     }
     if let cache = ChromeBarCache.attached(to: self) {
@@ -338,3 +338,5 @@ extension SessionView {
 private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
 @inline(__always)
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
+@MainActor @inline(__always)
+private func isHiddenMaterialChildHook<T: UIView>(_: T, _: UInt32) -> Bool { false }

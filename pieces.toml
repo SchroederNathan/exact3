@@ -453,6 +453,7 @@ grow = [
   [4, "Select native view accessibility by the mounted host type (LLP 1245.000 S3)."],
   [21, "Animate one visible push through UIKit and observe the transition before Back (LLP 1172.007 E7)."],
   [4, "Exclude split collapse and late push completions from navigation changes (LLP 1172.007 E7)."],
+  [210, "Populate UIButton.Configuration.image from child symbol images in apple/glass/GlassHost.swift, hide and restore owned child views while respecting Chrome coverage, keep title font isolated from symbol children in Button.swift, and wire isHiddenMaterialChildHook in Chrome.swift and swift_hooks.rs (LLP 1053.000, LLP 1069.011)."],
 ]
 
 [[piece]]
@@ -692,6 +693,7 @@ grow = [
   [58, "Select the inherited direction check for a native button with one explicitly centred caption (LLP 1190)."],
   [35, "Select literal user-select and outline-style suppression only on plain text and keep both rows out of unused products."],
   [2, "Admit zero-percent vertical padding and margins in eager list rows (LLP 1190)."],
+  [31, "Emit authored symbol Font/TextStyle rows and native-face -exact-tint-color ImageStyle/ImageNodeRow tints in engine/core-engine/src/publication.rs and image_sizes.rs (LLP 1053.000, LLP 1069.011)."],
 ]
 
 [[piece]]
