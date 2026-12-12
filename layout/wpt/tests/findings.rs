@@ -235,6 +235,52 @@ fn seeded_arrow_parameters_end_on_their_line() {
 }
 
 #[test]
+fn positioned_stretch_uses_the_containing_blocks_axes() {
+    for (container, justify, align) in [("horizontal-tb", 40, 50), ("vertical-rl", 50, 40)] {
+        for child in ["horizontal-tb", "vertical-rl"] {
+            for (alignment, width, height) in [
+                ("justify-self:stretch;align-self:start", justify, justify),
+                ("justify-self:start;align-self:stretch", align, align),
+                ("justify-self:stretch;align-self:stretch", 40, 50),
+            ] {
+                let page = format!(
+                    r#"<div id="t" style="position:relative;writing-mode:{container};width:60px;height:60px">
+                    <div style="position:absolute;writing-mode:{child};inset:5px 10px;aspect-ratio:1/1;{alignment}"
+                        data-expected-width="{width}" data-expected-height="{height}"></div>
+                    <canvas width="10" height="10" style="position:absolute;writing-mode:{child};inset:5px 10px;{alignment}"
+                        data-expected-width="{width}" data-expected-height="{height}"></canvas></div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
+fn positioned_canvas_suppresses_generated_children() {
+    let page = r#"<style>.item::before {content:'';display:block;width:25px;height:30px}</style>
+        <div id="t" style="position:relative">
+          <canvas class="item" style="position:absolute" width="10" height="10" data-expected-height="10"></canvas>
+          <div class="item" style="position:absolute" data-expected-height="30"></div>
+        </div>"#;
+    admit(page, CHECK);
+}
+
+#[test]
+fn redundant_body_start_must_leave_the_parsed_document_unchanged() {
+    let page =
+        r#"<body onload="checkLayout('#t')"><body><div id="t" data-expected-height="0"></div>"#;
+    admit(page, "");
+    for tag in [
+        r#"<body style="margin:0">"#,
+        "<body></span>",
+        "<body><body>",
+    ] {
+        refuse(&page.replace("<body>", tag), "", "HTML parse error");
+    }
+}
+
+#[test]
 fn seeded_aspect_ratio_requires_a_ratio_after_auto() {
     let tokens = ["auto", "1", "2/1", "2 / 1", "0", "1/0", "-1", "x"];
     let mut values: Vec<String> = tokens.iter().map(|t| (*t).to_owned()).collect();

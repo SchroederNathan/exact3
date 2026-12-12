@@ -1210,10 +1210,6 @@ impl Build<'_, '_, '_> {
         let key = self.tree.insert(parent, computed.style.clone());
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
-        if let Some((before_comp, _)) = &self.before_boxes[index] {
-            let bkey = self.tree.insert(Some(key), before_comp.style.clone());
-            self.tree.set_text_style(bkey, before_comp.text.clone());
-        }
         if let Some(leaf) = self.leaves[index] {
             let epoch = self.tree.epoch(key);
             let source: Rc<dyn MeasureLeaf> = Rc::new(leaf);
@@ -1227,6 +1223,11 @@ impl Build<'_, '_, '_> {
                 }
             }
             return Ok(());
+        }
+        // CSS Pseudo 4 §4.1 suppresses generated children of replaced elements.
+        if let Some((before_comp, _)) = &self.before_boxes[index] {
+            let bkey = self.tree.insert(Some(key), before_comp.style.clone());
+            self.tree.set_text_style(bkey, before_comp.text.clone());
         }
         let maintained_space = matches!(
             computed.text.white_space,
