@@ -363,6 +363,17 @@ class ExactActivity : Activity() {
             onGestureCommit = ::dispatchGestureCommitOnOwner,
             onCreateSheetFieldHost = ::createFieldHost,
             onSheetLocalScroll = { syncSceneImages() },
+            onCaptureHostFieldFocus = { if (::fieldHost.isInitialized) fieldHost.focusedField() else null },
+            onCaptureHostAxFocus = { canvasView.focusedAccessibilityTarget() },
+            onRestoreHostFocus = { savedField, savedAx ->
+                if (!activityDestroyed) {
+                    if (::fieldHost.isInitialized) {
+                        fieldHost.restoreDeferredFocus()
+                        if (savedField != null) fieldHost.restoreFocusIfLive(savedField)
+                    }
+                    if (savedAx != 0L) canvasView.restoreAccessibilityTarget(savedAx)
+                }
+            },
         )
         scene.dialogTailHook = { buf -> dialogHost.applyTail(buf) }
         scene.dialogClearHook = { dialogHost.clear() }
@@ -533,6 +544,9 @@ class ExactActivity : Activity() {
                         drainOwner()
                     }
                 }
+            },
+            suppressFocusRestore = {
+                targetCanvas == canvasView && ::dialogHost.isInitialized && dialogHost.hasDesiredOpenDialog()
             },
         )
 
