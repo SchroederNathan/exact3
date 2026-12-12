@@ -3285,6 +3285,32 @@
       }
     },
     {
+      "name": "Refresh",
+      "rows": "refreshes",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "flags",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ]
+      ],
+      "rules": {
+        "flags": "bit 0 refreshing, bit 1 has_handler"
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -3906,8 +3932,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 48,
-  "admission_version": 49,
+  "native_version": 49,
+  "admission_version": 50,
   "field_traits": {
     "content": [
       [
@@ -4296,6 +4322,10 @@
     [
       "submit",
       23
+    ],
+    [
+      "refresh",
+      24
     ]
   ],
   "native_field_events": [],
@@ -4455,8 +4485,8 @@
   },
   "vector_version": 107,
   "typography_vector_version": 109,
-  "native_vector_version": 134,
-  "admission_vector_version": 135,
+  "native_vector_version": 135,
+  "admission_vector_version": 136,
   "vector_kinds": [
     {
       "name": "Svg",

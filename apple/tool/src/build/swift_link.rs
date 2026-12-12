@@ -2,6 +2,16 @@
 //! helpers extracted from `build.rs`.
 use super::*;
 
+pub(super) const REFRESH_HOOKS: &str = "\
+@MainActor @inline(__always) func refreshFaceHook(_ view: SessionView, _ id: UInt32) { view.syncRefresh(id) }
+@MainActor @inline(__always) func flushPendingBeginRefreshingHook(_ view: SessionView) { view.flushPendingBeginRefreshing() }
+@MainActor @inline(__always) func beginRefreshPostedTurnHook(_ view: SessionView) -> UInt64 { view.beginRefreshPostedTurn() }
+@MainActor @inline(__always) func reconcileRefreshHost(_ view: SessionView, _ turn: UInt64) { view.reconcileRefresh(completedTurn: turn) }
+@MainActor @inline(__always) func retireRefreshHook(_ view: SessionView, _ id: UInt32, _ child: UIView, _ keepingDisplay: Bool) { view.retireRefresh(id, child, keepingDisplay: keepingDisplay) }
+@MainActor @inline(__always) func resetRecycledRefreshHook(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledRefresh(id, child) }
+@MainActor @inline(__always) func closeRefreshHost(_ view: SessionView) { view.detachRefreshHost() }
+";
+
 pub(super) struct SwiftLinkInputs<'a> {
     pub app: &'a str,
     pub app_dir: &'a Path,
@@ -42,6 +52,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub box_shadow: bool,
     pub transform: bool,
     pub scroll_edge: bool,
+    pub refresh: bool,
     pub native_tab_bar: bool,
     pub custom_fonts: bool,
     pub app_fonts: &'a [String],
@@ -618,6 +629,16 @@ fn link_and_finalize(
         .collect();
     if !ctx.scroll_edge && !scroll_edge_roots.is_empty() {
         return Err(format!("an app without scroll-edge effects reaches {scroll_edge_roots:?}; select ScrollEdgeHost.swift only by use").into());
+    }
+    let refresh_roots: Vec<&str> = ["RefreshHost", "UIRefreshControl"]
+        .into_iter()
+        .filter(|name| symbols.contains(name))
+        .collect();
+    if !ctx.refresh && !refresh_roots.is_empty() {
+        return Err(format!(
+            "an app without pull-to-refresh reaches {refresh_roots:?}; select RefreshHost.swift only by use"
+        )
+        .into());
     }
     let tab_bar_roots: Vec<&str> = ["TabBarHost", "UITabAccessory"]
         .into_iter()

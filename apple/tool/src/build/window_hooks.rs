@@ -455,6 +455,7 @@ pub(crate) struct OptionalHosts {
     pub transform: bool,
     pub uses_transform: bool,
     pub scroll_edge: bool,
+    pub refresh: bool,
     pub native_tab_bar: bool,
     pub custom_fonts: bool,
     pub app_fonts: Vec<String>,
@@ -514,6 +515,16 @@ pub(crate) fn select_optional_hosts(
     if scroll_edge {
         sources.push(root.join("apple/scroll-edge/ScrollEdgeHost.swift"));
     }
+    let uses_refresh = exact_core_link::plan_uses_refresh(plan);
+    if canvas && uses_refresh {
+        return Err(
+            "plans combining Canvas and pull-to-refresh are not yet supported on Apple".into(),
+        );
+    }
+    let refresh = !canvas && (resident || dynamic_core || uses_refresh);
+    if refresh {
+        sources.push(root.join("apple/refresh/RefreshHost.swift"));
+    }
     let uses_native_tab_bar = exact_core_link::plan_uses_native_tab_bar(plan);
     if canvas && uses_native_tab_bar {
         return Err(
@@ -542,6 +553,7 @@ pub(crate) fn select_optional_hosts(
         transform,
         uses_transform,
         scroll_edge,
+        refresh,
         native_tab_bar,
         custom_fonts,
         app_fonts,

@@ -724,6 +724,7 @@ fn build_at(
             || gesture_commits
             || opt.native_views
             || image_load
+            || refresh
         {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
@@ -746,6 +747,7 @@ fn build_at(
             || opt.box_shadow
             || opt.transform
             || opt.scroll_edge
+            || opt.refresh
             || opt.native_tab_bar
             || image_load;
         if alerts {
@@ -870,6 +872,7 @@ fn build_at(
             && !opt.material
             && !opt.box_shadow
             && !opt.scroll_edge
+            && !opt.refresh
             && !opt.native_tab_bar
             && !hover
             && !visual_effects
@@ -1132,6 +1135,7 @@ fn build_at(
             box_shadow: opt.box_shadow,
             transform: opt.transform,
             scroll_edge: opt.scroll_edge,
+            refresh: opt.refresh,
             native_tab_bar: opt.native_tab_bar,
             custom_fonts: opt.custom_fonts,
             hover,
@@ -1367,6 +1371,7 @@ fn build_at(
             box_shadow: opt.box_shadow,
             transform: opt.transform,
             scroll_edge: opt.scroll_edge,
+            refresh: opt.refresh,
             native_tab_bar: opt.native_tab_bar,
             custom_fonts: opt.custom_fonts,
             app_fonts: &opt.app_fonts,

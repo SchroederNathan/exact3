@@ -44,6 +44,7 @@ extension SessionView {
     resetRecycledBoxShadow(self, id)
     resetRecycledTransform(self, id, view)
     resetRecycledScrollEdge(self, id, view)
+    resetRecycledRefreshHook(self, id, view)
   }
   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool {
     let vt = type(of: view)
@@ -203,6 +204,8 @@ private func resetRecycledBoxShadow<T: UIView>(_: T, _: UInt32) {}
 private func resetRecycledTransform<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always)
 private func resetRecycledScrollEdge<T: UIView>(_: T, _: UInt32, _: UIView) {}
+@inline(__always)
+private func resetRecycledRefreshHook<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always)
 private func resetPooledLayerScope<T>(_ layer: T) {}
 

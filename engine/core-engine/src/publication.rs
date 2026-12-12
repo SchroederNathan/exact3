@@ -46,6 +46,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub reorder: bool,
     #[cfg(exact_native)]
     pub scroll_edge: bool,
+    #[cfg(exact_native)]
+    pub refresh: bool,
     /// Seed: an update in place fails after its first rebuilt row.
     #[cfg(test)]
     pub refuse_after_row: bool,
@@ -169,6 +171,9 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(exact_native)]
             scroll_edge: SELECT & exact_core_plan::STYLED != 0
                 && _uses.contains_key("style.scroll_edge_effect"),
+            #[cfg(exact_native)]
+            refresh: _uses.contains_key("handlers.event.refresh")
+                || _uses.contains_key("prop.refreshing"),
             #[cfg(test)]
             refuse_after_row: false,
             #[cfg(test)]
@@ -1025,6 +1030,21 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             if let Some(chords) = crate::carried::shortcut_prop(&row.properties) {
                 insert(sides, exact_scene::Shortcut::new(node), chords);
+            }
+        }
+        #[cfg(exact_native)]
+        if self.refresh && kind == Kind::Scroll {
+            let has_handler = site.declaration != exact_core_plan::lists::VIEW
+                && self
+                    .plan
+                    .node(exact_plan::NodesId(site.declaration))
+                    .handlers
+                    .iter()
+                    .any(|id| self.plan.handler(id).event == exact_plan::EventKind::Refresh);
+            if let Some(refresh) =
+                crate::carried::refresh_row(node, kind, &row.properties, has_handler)
+            {
+                side(sides, refresh);
             }
         }
         if kind == Kind::Progress && SELECT & exact_core_plan::PROPERTY_WORDS != 0 {
