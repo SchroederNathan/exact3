@@ -300,8 +300,10 @@ fn a_product_shows_the_panel_its_route_selects() {
 }
 
 #[test]
-fn display_first_shows_the_tab_whose_first_entry_is_current() {
-    let panel = page(r#"display=(first(t.stack)?.name == some(top(nav).name) ? "flex" : "none")"#);
+fn display_first_matches_the_first_entry_to_the_selected_tab() {
+    let panel = page(r#"display=(first(t.stack)?.name == some(nav.tab) ? "flex" : "none")"#);
+    let links = exact_core_link::emit(&panel).unwrap();
+    assert!(links.contains("calls::first"));
     check_tab_switch(
         exact_core_link::boot(&panel, 7, Default::default(), StyleColumn::Web).unwrap(),
     );
