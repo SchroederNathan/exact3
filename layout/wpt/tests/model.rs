@@ -529,7 +529,10 @@ fn compute(
                     reading_extras.push_str(&format!("{name}:{canonical};"));
                     continue;
                 }
-                "align-self" | "justify-self" if positioned && !grid_parent && !flex_parent => {
+                // The flex adapter drops justify-self because it assumes an in-flow item.
+                "align-self" | "justify-self"
+                    if positioned && !grid_parent && (name == "justify-self" || !flex_parent) =>
+                {
                     let canonical = value
                         .strip_prefix("first ")
                         .filter(|v| *v == "baseline")

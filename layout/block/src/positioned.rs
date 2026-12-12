@@ -186,9 +186,13 @@ impl PositionedBox {
                     }
                     _ => false,
                 };
-                if stretch
-                    && s.size[axis] == LengthValue::Auto
-                    && !s.min_size[axis].is_intrinsic_keyword()
+                if !stretch || s.size[axis] != LengthValue::Auto {
+                    continue;
+                }
+                if s.leaf_sizing.is_replaced() {
+                    // Only the measured leaf can resolve intrinsic limits on the target.
+                    space.fixed[axis] = Some((fill, Definite(true)));
+                } else if !s.min_size[axis].is_intrinsic_keyword()
                     && !s.max_size[axis].is_intrinsic_keyword()
                 {
                     let padding = resolve_lengths(s.padding, [Some(basis[0]); 4], calc)?;

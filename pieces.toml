@@ -1490,6 +1490,7 @@ grow = [
   [4, "Admit Tier-2 synthetic inline spans inside compound ButtonFrame labels in layout/block/src/button_scope.rs (Wave 6h macOS dogfood)."],
   [7, "Resolve explicit stretch between opposing insets before aspect ratio transfer (LLP 1186.000 S8.2)."],
   [6, "Use the positioned child’s own stretch alignment inside a grid area (LLP 1186.000 S8.2)."],
+  [-21, "Share intrinsic limit resolution across replaced axes and clamp positioned stretch after measurement (LLP 1186.000 S8.2)."],
 ]
 
 [[piece]]
