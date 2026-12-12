@@ -86,48 +86,51 @@ fn opposing_insets_stretch_only_a_non_replaced_leaf_by_default() {
 fn explicit_stretch_precedes_a_positioned_leafs_natural_ratio() {
     let stretch = GridAlignment::Standard(AlignSelf::Stretch);
     let normal = GridAlignment::Standard(AlignSelf::Normal);
-    for (justify_self, align_self, width, height) in [
-        (normal, normal, 10, 10),
-        (stretch, normal, 40, 40),
-        (normal, stretch, 50, 50),
-        (stretch, stretch, 40, 50),
-    ] {
-        let mut tree = SimpleTree::default();
-        let root = tree.insert(
-            None,
-            BoxStyle {
-                position: Position::Relative,
-                ..sized(60., 60.)
-            },
-        );
-        let leaf = tree.insert(
-            Some(root),
-            BoxStyle {
-                position: Position::Absolute,
-                inset: [5., 10., 5., 10.].map(LengthValue::Px),
-                grid_item: GridItemStyle {
-                    justify_self,
-                    align_self,
-                    ..Default::default()
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        for (justify_self, align_self, width, height) in [
+            (normal, normal, 10, 10),
+            (stretch, normal, 40, 40),
+            (normal, stretch, 50, 50),
+            (stretch, stretch, 40, 50),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    position: Position::Relative,
+                    ..sized(60., 60.)
                 },
-                leaf_sizing: LeafSizing::Replaced {
-                    ratio_from_host: true,
+            );
+            let leaf = tree.insert(
+                Some(root),
+                BoxStyle {
+                    position: Position::Absolute,
+                    inset: [5., 10., 5., 10.].map(LengthValue::Px),
+                    grid_item: GridItemStyle {
+                        justify_self,
+                        align_self,
+                        ..Default::default()
+                    },
+                    leaf_sizing: LeafSizing::Replaced {
+                        ratio_from_host: true,
+                    },
+                    ..block()
                 },
-                ..block()
-            },
-        );
-        let mut metrics = LeafMetrics::fixed([px(10), px(10)]);
-        metrics.ratio = Some(1.);
-        tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
-            .unwrap();
-        let (job, id) = layout(tree, root, 60);
-        let (at, size) = child_of(&job, id, leaf);
-        assert_eq!((at.x, at.y), (px(10), px(5)));
-        assert_eq!(
-            (size.width, size.height),
-            (px(width), px(height)),
-            "{justify_self:?} {align_self:?}"
-        );
+            );
+            let mut metrics = LeafMetrics::fixed([px(10), px(10)]);
+            metrics.ratio = Some(1.);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+                .unwrap();
+            let (job, id) = layout(tree, root, 60);
+            let (at, size) = child_of(&job, id, leaf);
+            assert_eq!((at.x, at.y), (px(10), px(5)));
+            assert_eq!(
+                (size.width, size.height),
+                (px(width), px(height)),
+                "{display:?} {justify_self:?} {align_self:?}"
+            );
+        }
     }
 }
 

@@ -36,16 +36,6 @@ pub enum PositionedStep {
     Place(FragmentId, LayoutPoint),
 }
 
-fn abspos_self_alignment(style: &BoxStyle, axis: usize) -> GridAlignment {
-    if axis == 0 {
-        style.grid_item.justify_self
-    } else if style.grid_item.align_self != GridAlignment::default() {
-        style.grid_item.align_self
-    } else {
-        GridAlignment::Standard(style.align_self)
-    }
-}
-
 fn has_non_stretch_abspos_alignment(style: &BoxStyle, cb_axis: usize) -> bool {
     !matches!(
         abspos_self_alignment(style, cb_axis),

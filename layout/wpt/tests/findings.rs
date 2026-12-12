@@ -239,6 +239,8 @@ fn positioned_stretch_uses_the_containing_blocks_axes() {
     for (container, justify, align) in [("horizontal-tb", 40, 50), ("vertical-rl", 50, 40)] {
         for child in ["horizontal-tb", "vertical-rl"] {
             for (alignment, width, height) in [
+                ("justify-self:stretch", justify, justify),
+                ("align-self:stretch", align, align),
                 ("justify-self:stretch;align-self:start", justify, justify),
                 ("justify-self:start;align-self:stretch", align, align),
                 ("justify-self:stretch;align-self:stretch", 40, 50),
@@ -251,6 +253,10 @@ fn positioned_stretch_uses_the_containing_blocks_axes() {
                         data-expected-width="{width}" data-expected-height="{height}"></canvas></div>"#
                 );
                 admit(&page, CHECK);
+                admit(
+                    &page.replace("position:relative", "display:grid;position:relative"),
+                    CHECK,
+                );
             }
         }
     }
