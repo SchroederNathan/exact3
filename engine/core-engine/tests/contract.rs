@@ -218,6 +218,13 @@ fn display_includes_distinguishes_substrings_from_list_members() {
     ));
 }
 
+#[test]
+fn display_index_of_uses_the_first_utf16_offset_or_list_position() {
+    check_display_swap(include_str!(
+        "../../core-plan/tests/fixtures/display-index-of.contract"
+    ));
+}
+
 fn check_display_swap(source: &str) {
     let plan = contract::compile(source).unwrap();
     let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();

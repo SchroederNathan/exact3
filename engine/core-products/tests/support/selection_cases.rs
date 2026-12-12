@@ -133,6 +133,12 @@ component App:
         "endsWith",
     ),
     (
+        "display-index-of",
+        include_str!("../../../core-plan/tests/fixtures/display-index-of.contract"),
+        "indexOf(name) == 2",
+        "includes(name)",
+    ),
+    (
         "display-includes",
         include_str!("../../../core-plan/tests/fixtures/display-includes.contract"),
         "filter.includes",
