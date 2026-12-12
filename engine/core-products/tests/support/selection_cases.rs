@@ -134,15 +134,7 @@ component App:
     ),
     (
         "display-includes",
-        r#"component App:
-  state filter = "friends"
-  action toggle:
-    filter = (filter == "friends" ? "work" : "friends")
-  view:
-    column:
-      view height=24 display=(filter.includes("friend") ? "flex" : "none")
-      button "Toggle" press=toggle testId="apply"
-"#,
+        include_str!("../../../core-plan/tests/fixtures/display-includes.contract"),
         "filter.includes",
         "!filter.includes",
     ),
