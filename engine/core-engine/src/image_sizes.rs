@@ -229,7 +229,10 @@ where
                             let fit = paint.as_ref().map_or(0, |p| p.object_fit);
                             let mut tint_role = None;
                             let tint = if img_kind == 2 {
-                                sym_tint
+                                match paint.as_ref().and_then(|p| p.tint) {
+                                    Some(exact_core_plan::paint::Tint::Pair(pair)) => Some(pair),
+                                    _ => sym_tint,
+                                }
                             } else {
                                 paint.as_ref().and_then(|p| p.tint).and_then(|t| match t {
                                     exact_core_plan::paint::Tint::Pair(pair) => Some(pair),

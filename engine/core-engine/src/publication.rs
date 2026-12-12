@@ -1075,7 +1075,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                 );
                 let fit = paint.as_ref().map_or(0, |p| p.object_fit);
                 let tint = if image.kind == 2 {
-                    image.tint
+                    match paint.as_ref().and_then(|p| p.tint) {
+                        Some(exact_core_plan::paint::Tint::Pair(pair)) => Some(pair),
+                        _ => image.tint,
+                    }
                 } else {
                     paint
                         .as_ref()
@@ -1306,6 +1309,31 @@ impl<const SELECT: u32> Sites<SELECT> {
                     }
                 };
                 side(sides, style);
+            }
+        }
+        #[cfg(not(exact_core_no_std))]
+        if site.node_type == NodeType::Image as u8
+            && row
+                .properties
+                .string(StringProperty::ImageSource)
+                .is_some_and(|s| s.starts_with("symbol:"))
+        {
+            if let Some(layout) = row.layout {
+                if layout.text.font() {
+                    side(sides, Font::new(node, layout.text.size(layout.font_size)));
+                }
+                let weight = u32::from(layout.text.scene_weight(false));
+                if weight != 0 {
+                    side(
+                        sides,
+                        TextStyle {
+                            node,
+                            weight,
+                            own_weight: u32::from(layout.text.own_weight()),
+                            ..Default::default()
+                        },
+                    );
+                }
             }
         }
         Ok(Item {
