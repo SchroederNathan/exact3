@@ -530,7 +530,7 @@ where
                 ..
             } = &event
             {
-                if self.navigable(*target).is_none() {
+                if self.navigable(*target, exact_scene::NativeEvent::Refresh).is_none() {
                     return Err(Verdict::Dropped);
                 }
             }
