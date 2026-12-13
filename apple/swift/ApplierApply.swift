@@ -260,9 +260,10 @@ extension SessionView {
     #if NAVIGATION
       retainDepartingLayers(
         removedEntries, replacing: whole ? oldEntries : [], with: snapshot,
-        animated: prevAnim && !whole && !UIAccessibility.isReduceMotionEnabled)
-      defer { departingLayers.removeAll() }
+        animated: prevAnim && !whole)
     #endif
+    retainDepartingDialogLayers(self, replaced: generations, animated: prevAnim && !whole)
+    defer { clearDepartingLayers() }
     #if APPEARANCE
       var tierChanged: [UInt32] = []
       for id in revision.raising + movedChildren
@@ -614,7 +615,7 @@ extension SessionView {
     #endif
     announceModal()
     #if ALERTS
-      dialogues.refresh(replaced: Set(generations))
+      dialogues.refresh(replaced: Set(generations), animated: prevAnim && !whole)
     #endif
     #if STATUS_ANNOUNCEMENTS
       postStatus(inertNodes)
@@ -670,7 +671,7 @@ extension SessionView {
   func remove(_ id: UInt32) {
     prepareExitMotionHook(self, id)
     #if IMAGES
-      #if !NAVIGATION
+      #if !(NAVIGATION || ALERTS)
         (views[id] as? SceneImageView)?.cancelImage()
       #endif
       pendingImageSizes.removeValue(forKey: id)
@@ -690,7 +691,7 @@ extension SessionView {
       liveRegionCadence.removeValue(forKey: id)
     #endif
     accessCustom.remove(id)
-    #if NAVIGATION
+    #if NAVIGATION || ALERTS
       let departing = views[id].map { retireNavigationView($0) } ?? false
     #else
       let departing = false
@@ -717,7 +718,7 @@ extension SessionView {
     #if APPEARANCE
       if let layer = layers.removeValue(forKey: id) {
         paintCache.removeValue(forKey: ObjectIdentifier(layer))
-        #if NAVIGATION
+        #if NAVIGATION || ALERTS
           if !keepsDepartingAttachment(layer) { poolRemovedLayer(layer) }
         #else
           poolRemovedLayer(layer)
@@ -1204,3 +1205,6 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func refreshFitDetents<T: UIView>(_: T, _: [UInt32]) {}
 
 @inline(__always) private func publishShownInputs<T>(_: T, _: UnsafeMutableRawPointer?) {}
+@inline(__always) private func retainDepartingDialogLayers<T: UIView>(
+  _: T, replaced _: [UInt32], animated _: Bool
+) {}
