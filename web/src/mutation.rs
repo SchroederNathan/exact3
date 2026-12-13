@@ -6,7 +6,6 @@ use crate::{
     resource::{quote, slots, view},
     window_mode,
 };
-use exact_plan::bytecode::instructions;
 use exact_plan::{Opcode, TypeKind};
 type Checked<T> = Result<T, String>;
 
@@ -34,7 +33,9 @@ pub(crate) fn script(
         events::kinds(plan)
     };
     let hover = kinds.contains(&exact_plan::EventKind::Hover);
-    let retire = if cold { hover } else { plan_hover };
+    let retire = (if cold { hover } else { plan_hover })
+        || kinds.contains(&exact_plan::EventKind::Resize)
+        || kinds.contains(&exact_plan::EventKind::Pointerdown);
     let no_requests =
         plan.fetches.is_empty() && plan.resources.is_empty() && plan.mutations.is_empty();
     if let Some(why) = crate::admission::auth::refusal(plan, census, true) {
@@ -70,25 +71,7 @@ pub(crate) fn script(
     {
         return Err("mutation routes".into());
     }
-    let mut reply_source = false;
-    for action in &plan.actions {
-        let ops = instructions(plan.code(action.body))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("{e:?}"))?;
-        let sends = ops.iter().any(|i| i.op == Opcode::Send);
-        reply_source |= sends;
-        if sends
-            && ops.iter().any(|i| {
-                i.op == Opcode::StoreSlot
-                    && plan.mutations.iter().any(|m| m.slot.0 == i.args[0] as u32)
-            })
-        {
-            return Err(
-                "mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action"
-                    .into(),
-            );
-        }
-    }
+    let (mut reply_source, app_mutations) = host::mutation_sends(plan)?;
     let full_plan;
     let cap_plan = if plan.facts.tx_split {
         full_plan = plan.selection();
@@ -158,6 +141,8 @@ pub(crate) fn script(
             .is_some_and(|cold| cold.module_url);
     let remove = if module_url {
         "regionScript.remove();"
+    } else if census.fragment.is_some() {
+        "document.currentScript?.remove();"
     } else {
         "document.currentScript.remove();"
     };
@@ -165,11 +150,14 @@ pub(crate) fn script(
         page.region_edits
             .push(Edit::at(js.len(), ROOT, Some(String::new())));
     }
-    js.push_str(if module_url {
-        "const r=regionScript.parentElement;"
+    if module_url {
+        js.push_str("const r=regionScript.parentElement;");
+    } else if let Some(id) = &census.fragment {
+        let host = quote(id);
+        js.push_str(&format!("const r=document.currentScript?.parentElement??document.getElementById({host}).shadowRoot;"));
     } else {
-        ROOT
-    });
+        js.push_str(ROOT);
+    }
     if let Some(drag) = crate::height_drag::selected(plan) {
         page.drag_style = drag.style()?;
         drag.script(&mut js);
@@ -329,7 +317,11 @@ pub(crate) fn script(
     }
     let persisted_slots = crate::web_persist::eligible_slots(plan, census, &reached);
     if !persisted_slots.is_empty() {
-        js.push_str(&crate::web_persist::runtime(plan, &persisted_slots)?);
+        js.push_str(&crate::web_persist::runtime(
+            plan,
+            &persisted_slots,
+            census.settings.as_ref(),
+        )?);
     }
     for (i, id) in reached.iter().enumerate() {
         census.record(format!("slot {id}"), "script");
@@ -468,6 +460,7 @@ pub(crate) fn script(
             crate::resource::sources::extended(plan),
             crate::resource::sources::keyed(plan),
             has_kept,
+            app_mutations,
             plan.facts
                 .drawings
                 .enabled()
@@ -488,6 +481,11 @@ pub(crate) fn script(
     } else if !controls.ordinary && controls.adopt_discrete {
         crate::control::admission::writer();
         adopt_site.push_str("if(row.control===1)controlRow(node,row,false);");
+    }
+    let offsets = crate::projection::props::offsets(plan);
+    if offsets {
+        js.push_str(crate::projection::props::SCROLL_OFFSETS);
+        adopt_site.push_str("scrollOffsets(node,row.attrs);");
     }
     if focus {
         adopt_site.push_str("rememberFocusRow(node,row);");
@@ -641,7 +639,7 @@ pub(crate) fn script(
     } else {
         runtime
     };
-    let runtime = crate::world::wire(plan, runtime, delivery)?;
+    let runtime = crate::world::wire(plan, runtime)?;
     let runtime = crate::media::wire(plan, runtime)?;
     let runtime =
         crate::admission::clock::wire(plan, runtime, delivery, census.split_regions && !cold)?;
@@ -766,6 +764,12 @@ pub(crate) fn script(
     if focus {
         row_hooks.record.push_str("rememberFocusRow(node,row);");
     }
+    if offsets {
+        row_hooks
+            .attrs
+            .insert_str(0, "if(name==='scrollLeft'||name==='scrollTop')continue;");
+        row_hooks.record.push_str("scrollOffsets(node,row.attrs);");
+    }
     row_hooks.window_rows = census.list_windows.enabled();
     row_hooks.window_items = census.list_windows.patch_items;
     row_hooks.window_reach = census.list_windows.reach;
@@ -872,6 +876,7 @@ pub(crate) fn script(
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
     row_hooks.settle_cancelled_input = !routed;
+    row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
     row_hooks.route_blur = crate::routes::commit_blurs(plan);
     row_hooks.unbound_multi_input = !routed
         && multi
@@ -1078,7 +1083,6 @@ pub(crate) fn script(
             &instance_slots,
         )?;
     }
-    head = crate::tx_opt::optimize_scope_retire(plan, development, head);
     js = crate::tx_opt::prune_dead_mutation_runtime(plan, development, delivery, cold_patch, js);
     let mut tail_remove = None;
     if !remove_script
@@ -1137,6 +1141,17 @@ pub(crate) fn script(
             .iter()
             .filter(|(id, ..)| match id {
                 exact_kernel_style::StyleId::BoxShadow => false,
+                exact_kernel_style::StyleId::Animation
+                | exact_kernel_style::StyleId::Filter
+                | exact_kernel_style::StyleId::Rotate
+                | exact_kernel_style::StyleId::BackdropFilter
+                | exact_kernel_style::StyleId::LocalInsetTop
+                | exact_kernel_style::StyleId::LocalInsetRight
+                | exact_kernel_style::StyleId::LocalInsetBottom
+                | exact_kernel_style::StyleId::LocalInsetLeft
+                | exact_kernel_style::StyleId::BackgroundImage => plan
+                    .view_bindings()
+                    .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == *id as u16),
                 exact_kernel_style::StyleId::Transition => plan.facts.transition_css.get(),
                 _ => true,
             })

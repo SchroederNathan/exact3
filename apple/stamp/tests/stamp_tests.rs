@@ -241,6 +241,77 @@ fn seeded_native_blockers_and_raw_plist_entitlements_refused() {
 }
 
 #[test]
+fn seeded_gesture_feedback_needs_a_per_app_host() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"com.example.test","name":"Test"}}),
+    );
+    let source = app.path().join("app.contract");
+    let reorder = r#"component App
+  state rows = ["a", "b"]
+  action moved(item: string, before: option<string>)
+    rows = rows
+  view
+    list id="items" virtualized=true height=200 reorderdrop=moved
+      for n in rows key=n
+        column reorderFor="items" height=40
+          text n
+"#;
+    for (sdk, engine) in [
+        (SdkTarget::Simulator, "interim"),
+        (SdkTarget::Device, "core"),
+    ] {
+        let pack = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let manifest = build_host_pack(pack.path(), sdk, COMMIT_A, engine);
+        let req = StampRequest {
+            app_dir: app.path(),
+            out_dir: out.path(),
+            host_pack_dir: pack.path(),
+            sdk,
+            host_target: Target::MacArm64,
+            host_env: HostEnvironment::default(),
+            expected_commit: Some(COMMIT_A),
+            allow_unpinned_host_pack: false,
+            bundle_id_override: None,
+            version_override: None,
+            build_number_override: None,
+            part_pin: None,
+        };
+        let classify_app = || {
+            classify(&ClassifyRequest {
+                app_dir: app.path(),
+                flavor: Flavor::Development,
+                sdk,
+                host_target: req.host_target,
+                host_env: HostEnvironment::default(),
+                host_manifest: &manifest,
+                part_pin: None,
+            })
+            .unwrap()
+        };
+        fs::write(&source, "component App\n  action tap\n    haptic(\"success\")\n  view\n    button \"exact-gesture\" press=tap\n").unwrap();
+        assert!(classify_app().stampable);
+        let product = stamp(&req, |_| {}).unwrap();
+        let plan = product.bundle_path.join("hello.plan");
+        let before = fs::read(&plan).unwrap();
+        for text in [
+            "component App\n  view\n    column gesture=\"detents(translate, 0, 300)\"\n      text \"Sheet\"\n",
+            reorder,
+        ] {
+            fs::write(&source, text).unwrap();
+            let result = classify_app();
+            assert!(!result.stampable, "{sdk:?} lacks a gesture bridge");
+            assert!(result.native_reasons.iter().any(|r| r.kind == "gesture_bridge_unsupported"));
+            let error = stamp(&req, |_| {}).unwrap_err();
+            assert_eq!(error.code, "stamp.not-stampable");
+            assert_eq!(fs::read(&plan).unwrap(), before);
+        }
+    }
+}
+
+#[test]
 fn delivery_bootstrap_selects_per_app_link() {
     let app = TempDir::new().unwrap();
     write_hello_app(
@@ -486,6 +557,7 @@ fn seeded_xml_escaping_and_bundle_identity_validation() {
     let mut opts = PlistOptions::minimal("com.example.amp", "Alder & Spindle <Dev>");
     opts.display_name = Some("Alder & Spindle".into());
     let xml = render_info_plist(&opts);
+    assert!(!xml.contains("INAlternativeAppNames"));
     assert!(xml.contains("Alder &amp; Spindle &lt;Dev&gt;"));
     assert!(xml.contains("<key>CFBundleDisplayName</key><string>Alder &amp; Spindle</string>"));
 }
@@ -575,6 +647,10 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
             },
             "host": {
                 "ios": {
+                    "alternativeNames": [
+                        { "name": "Alder & Ink", "pronunciationHint": "all-der" },
+                        { "name": "Notebook" }
+                    ],
                     "minimumOS": "17.0",
                     "deviceFamily": ["iphone"],
                     "statusBarHidden": true,
@@ -637,6 +713,13 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
     assert!(plist.contains("<key>CFBundleShortVersionString</key><string>2.5.0</string>"));
     assert!(plist.contains("<key>CFBundleVersion</key><string>42</string>"));
     assert!(plist.contains("<key>CFBundleDisplayName</key><string>Alder &amp; Spindle</string>"));
+    let expected_names = concat!(
+        "<key>INAlternativeAppNames</key><array>",
+        "<dict><key>INAlternativeAppName</key><string>Alder &amp; Ink</string>",
+        "<key>INAlternativeAppNamePronunciationHint</key><string>all-der</string></dict>",
+        "<dict><key>INAlternativeAppName</key><string>Notebook</string></dict></array>"
+    );
+    assert!(plist.contains(expected_names));
     assert!(plist.contains("<key>LSRequiresIPhoneOS</key><true/>"));
     assert!(plist.contains("<key>DTSDKName</key><string>iphoneos18.0</string>"));
     assert!(plist.contains("<key>UIUserInterfaceStyle</key><string>Dark</string>"));
@@ -878,12 +961,7 @@ component FieldSlot:
         children
 "##;
     let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
-    assert!(
-        !plan.component_defs.is_empty() && !plan.component_uses.is_empty(),
-        "expected compiled-once component defs ({}) and uses ({})",
-        plan.component_defs.len(),
-        plan.component_uses.len()
-    );
+    assert!(!plan.component_defs.is_empty() && !plan.component_uses.is_empty());
     // Also verify a dual-slot framed component emits `component_slots` and traverses slot fills
     // through `component_use_frames.slot_arm -> component_slots` to enclosing component nodes.
     let slot_src = r#"component App:
@@ -893,6 +971,8 @@ component FieldSlot:
         input value="" aria-label="Prompt"
       W0():
         text "B"
+      svg width=24 height=24:
+        path d="M0 0 L10 10"
 
 component W0:
   slot
@@ -911,92 +991,54 @@ component W1:
       children
 "#;
     let slot_plan = contract::compile_at_tier(slot_src, contract::ComponentTier::Frames).unwrap();
+    use exact_apple_stamp::classify::{ancestor_nodes, vector_sites};
+    use exact_plan::{BindingKind, NodesId, Plan};
+    use exact_schema::{NodeType, PropId};
+
+    // Both a normal SVG and one in a conditional arm contain exactly one path.
+    for plan in [&plan, &slot_plan] {
+        let sites = vector_sites(plan);
+        assert_eq!(sites.len(), 2);
+        for (i, node) in plan.nodes.iter().enumerate() {
+            let svg =
+                node.node_type == NodeType::Svg as u8 || node.node_type == NodeType::SvgPath as u8;
+            assert_eq!(sites.contains(&(i as u32)), svg);
+        }
+    }
+
+    fn ancestors(plan: &Plan, kind: NodeType) -> impl Iterator<Item = NodesId> + '_ {
+        plan.nodes
+            .iter()
+            .enumerate()
+            .filter(move |(_, node)| node.node_type == kind as u8)
+            .flat_map(move |(i, _)| ancestor_nodes(plan, Some(NodesId(i as u32)), None))
+    }
+
     assert!(
-        !slot_plan.component_slots.is_empty(),
-        "expected compiled-once component_slots"
-    );
-    let slot_inputs: Vec<exact_plan::NodesId> = slot_plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.node_type == exact_schema::NodeType::TextInput as u8)
-        .map(|(i, _)| exact_plan::NodesId(i as u32))
-        .collect();
-    assert!(!slot_inputs.is_empty());
-    let slot_parents: BTreeSet<u32> = slot_plan
-        .component_slots
-        .iter()
-        .filter_map(|sl| sl.parent.map(|p| p.0))
-        .collect();
-    assert!(!slot_parents.is_empty());
-    assert!(
-        slot_inputs.iter().any(|&inp_id| {
-            exact_apple_stamp::classify::ancestor_nodes(&slot_plan, Some(inp_id), None)
-                .into_iter()
-                .any(|p| slot_parents.contains(&p.0))
+        ancestors(&slot_plan, NodeType::TextInput).any(|id| {
+            slot_plan
+                .component_slots
+                .iter()
+                .any(|slot| slot.parent == Some(id))
         }),
-        "input filled into a compiled-once slot must reach component_slots parent nodes"
+        "slot input must reach a compiled slot's parent"
     );
-
-    // Every `<image>` inside `Icon` must reach its call-site `<button>` ancestor.
-    let image_nodes: Vec<exact_plan::NodesId> = plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.node_type == exact_schema::NodeType::Image as u8)
-        .map(|(i, _)| exact_plan::NodesId(i as u32))
-        .collect();
-    assert!(!image_nodes.is_empty());
-    assert!(image_nodes.iter().any(|&img_id| {
-        let row = plan.node(img_id);
-        exact_apple_stamp::classify::ancestor_nodes(&plan, row.parent, row.arm)
-            .into_iter()
-            .any(|p| {
-                let nt = plan.node(p).node_type;
-                nt == exact_schema::NodeType::Control as u8
-                    || nt == exact_schema::NodeType::Pressable as u8
-            })
-    }));
-
-    // `<input>` placed inside a compiled-once component slot inside `role="alertdialog"` must
-    // reach the `alertdialog` ancestor.
-    let input_nodes: Vec<exact_plan::NodesId> = plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.node_type == exact_schema::NodeType::TextInput as u8)
-        .map(|(i, _)| exact_plan::NodesId(i as u32))
-        .collect();
-    assert!(!input_nodes.is_empty());
-    assert!(input_nodes.iter().any(|&inp_id| {
-        exact_apple_stamp::classify::ancestor_nodes(&plan, Some(inp_id), None)
-            .into_iter()
-            .any(|p| {
-                plan.node(p)
-                    .bindings
-                    .iter()
-                    .map(|b| plan.binding(b))
-                    .any(|b| {
-                        b.kind == exact_plan::BindingKind::Prop
-                            && b.id == exact_schema::PropId::AccessibilityRole as u16
-                    })
-            })
-    }));
-
-    // Conditional `<path>` inside `<svg>` must be classified in `vector_sites` so SVG-only
-    // styles are not refused as UIKit styles.
-    let sites = exact_apple_stamp::classify::vector_sites(&plan);
-    let path_count = plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(i, n)| {
-            n.node_type == exact_schema::NodeType::SvgPath as u8 && sites.contains(&(*i as u32))
-        })
-        .count();
     assert!(
-        path_count > 0,
-        "conditional <path> inside <svg> must be included in vector_sites"
+        ancestors(&plan, NodeType::Image).any(|id| {
+            let kind = plan.node(id).node_type;
+            kind == NodeType::Control as u8 || kind == NodeType::Pressable as u8
+        }),
+        "icon image must reach a button"
+    );
+    assert!(
+        ancestors(&plan, NodeType::TextInput).any(|id| {
+            plan.node(id)
+                .bindings
+                .iter()
+                .map(|b| plan.binding(b))
+                .any(|b| b.kind == BindingKind::Prop && b.id == PropId::AccessibilityRole as u16)
+        }),
+        "field must reach the alert dialog"
     );
     assert!(
         exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty(),

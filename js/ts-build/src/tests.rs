@@ -375,76 +375,158 @@ fn seeded_snapshot_confines_package_json_entries_within_package_dir() {
     );
 }
 
+/// Checker errors outside the snapshot must never take an app source location.
 #[test]
-fn seeded_check_types_refuses_parent_dir_escape_in_list_files() {
+fn seeded_checker_paths_stay_inside_the_snapshot() {
     #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt;
-    use std::process::Output;
 
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.ts"),
-        "export function ok(): number { return 1; }\n",
-    )
-    .unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let outside_dts = outside.path().join("outside.d.ts");
-    fs::write(&outside_dts, "declare const leaked: number;\n").unwrap();
-
-    let tool_dir = tempfile::tempdir().unwrap();
-    for name in ["bin/esbuild", "lib/tsc"] {
-        let path = tool_dir
-            .path()
-            .join(name)
-            .with_extension(env::consts::EXE_EXTENSION);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "fixture").unwrap();
-    }
-    let tools = Tools::resolve_in(tool_dir.path()).unwrap();
-
+    let stage = app.path().canonicalize().unwrap().join("snapshot");
+    fs::create_dir_all(stage.join("node_modules/pkg")).unwrap();
+    let helper = "node_modules/pkg/index.ts";
+    fs::write(stage.join(helper), "é").unwrap();
+    let outside = app.path().join("outside.ts");
+    fs::write(&outside, "é").unwrap();
     let req = BuildRequest {
         app_dir: app.path(),
         entry_file: "app.ts",
-        contract_dts: "export interface TypeScriptSources { ok(): number }",
-        expected_sources: &["ok".into()],
+        contract_dts: "",
+        expected_sources: &[],
         dep_root: None,
         grants: Default::default(),
         mode: BuildMode::Release,
     };
-
-    let runner = |command: &mut Command| {
-        let args: Vec<_> = command
-            .get_args()
-            .map(|arg| arg.to_str().unwrap().to_owned())
-            .collect();
-        if args.iter().any(|arg| arg == "--listFiles") {
-            let stage = command.get_current_dir().unwrap();
-            // Emit a lexical stage prefix path that traverses out via `..` components.
-            let escaped = format!(
-                "{}/sub/../../{}",
-                stage.display(),
-                outside_dts.file_name().unwrap().to_str().unwrap()
-            );
-            return Ok(Output {
-                status: std::process::ExitStatus::from_raw(0),
-                stdout: format!("{escaped}\n").into_bytes(),
+    let check = |status, line: &str| {
+        let runner = |_: &mut Command| {
+            Ok(ProcessOutput {
+                status: std::process::ExitStatus::from_raw(status),
+                stdout: line.as_bytes().to_vec(),
                 stderr: Vec::new(),
-            });
-        }
-        Ok(Output {
-            status: std::process::ExitStatus::from_raw(0),
-            stdout: b"1.0.0\n".to_vec(),
-            stderr: Vec::new(),
-        })
+            })
+        };
+        check::types(
+            Path::new("tsc"),
+            &stage,
+            &req,
+            "",
+            &runner,
+            None,
+            &Default::default(),
+        )
+        .unwrap_err()
     };
-
-    let err = build_with_output(&tools, &req, &runner)
-        .expect_err("tsc --listFiles parent-dir escape must be refused");
+    let escape = format!("{}/../outside.ts", stage.display());
+    let err = check(0, &escape);
     assert_eq!(err.code(), "contract-ts-typecheck");
-    assert!(
-        err.message.contains("outside the staged sources"),
-        "unexpected error: {err}"
+    assert!(err.message.contains("outside the staged sources"));
+
+    let failure = |path: &str| check(1, &format!("{path}(1,2): error TS1234: problem"));
+    for path in [escape.as_str(), outside.to_str().unwrap()] {
+        let err = failure(path);
+        assert!(err.message.contains("TS1234: problem"));
+        assert!(err.location.is_none());
+    }
+    let helper_error = failure(helper).location.unwrap();
+    assert_eq!(helper_error.file, app.path().join(helper));
+    assert_eq!(helper_error.col, 3);
+    let generated = failure("__exact_check.ts").location.unwrap();
+    assert_eq!(generated.file, app.path().join("app.ts"));
+}
+
+#[test]
+fn seeded_hoisting_is_opt_in_and_never_mixes_versions_of_one_package() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("app");
+    let shared = root.path().join("node_modules/pkg");
+    let local = app.join("node_modules/pkg");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(app.join("app.ts"), "import 'pkg/extra';").unwrap();
+    fs::write(shared.join("extra.ts"), "export const value = 1;").unwrap();
+    let req = BuildRequest {
+        app_dir: &app,
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &[],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let extra = "node_modules/pkg/extra.ts";
+    assert!(!snapshot::copy(&req).unwrap().path().join(extra).exists());
+    let staged_extra = || {
+        let staged = snapshot::copy_hoisted(&req, &mut Default::default()).unwrap();
+        staged.path().join(extra).exists()
+    };
+    assert!(staged_extra());
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("index.ts"), "export const value = 2;").unwrap();
+    assert!(!staged_extra());
+}
+
+#[test]
+fn seeded_checker_uses_the_reachable_graph_and_rechecks_a_changed_dependency() {
+    let app = tempfile::tempdir().unwrap();
+    let source = concat!(
+        "/// <reference path=\"./ambient.d.ts\" />\n",
+        "import './helper';\n",
+        "//# sourceMappingURL=app.js.map\n",
     );
+    fs::write(app.path().join("app.ts"), source).unwrap();
+    fs::write(app.path().join("ambient.d.ts"), "type Name = string;").unwrap();
+    fs::write(app.path().join("unrelated.ts"), " ".repeat(256 * 1024)).unwrap();
+    let helper = app.path().join("helper.ts");
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &[],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let tools = Tools {
+        checker: "tsc".into(),
+        bundler: "esbuild".into(),
+    };
+    for (prefix, small) in [
+        ("", true),
+        (&" ".repeat(128 * 1024), false),
+        ("type PickKeys<T> = { [K in keyof T]: T[K] };", false),
+        ("type Filter<T> = T extends string ? T : never;", false),
+        ("type Pair<T extends string> = `${T}:${T}`;", false),
+        ("type Letters = 'A' | 'B';", false),
+        ("", true),
+    ] {
+        let contents = format!("{prefix}export const a: Name = 'a';");
+        fs::write(&helper, &contents).unwrap();
+        let err = build_with_output(&tools, &req, &|cmd| {
+            assert_eq!(cmd.get_program(), "tsc");
+            let stage = cmd.get_current_dir().unwrap();
+            assert_eq!(fs::read_to_string(stage.join("helper.ts"))?, contents);
+            assert!(stage.join("ambient.d.ts").is_file());
+            assert!(!stage.join("unrelated.ts").exists());
+            assert_eq!(
+                fs::read_to_string(stage.join("app.ts"))?,
+                source.replace("//#", "// ")
+            );
+            let explicit = |key: &str| cmd.get_envs().any(|(name, _)| name == key);
+            let memory_defaults =
+                small && env::var_os("GOGC").is_none() && env::var_os("GOMEMLIMIT").is_none();
+            assert_eq!(explicit("GOGC"), memory_defaults);
+            assert_eq!(explicit("GOMEMLIMIT"), memory_defaults);
+            assert_eq!(
+                explicit("GOMAXPROCS"),
+                small
+                    && env::var_os("GOMAXPROCS").is_none()
+                    && std::thread::available_parallelism().is_ok_and(|n| n.get() > 4)
+            );
+            Err(std::io::Error::other("stop at checker"))
+        })
+        .unwrap_err();
+        assert_eq!(err.message, "stop at checker");
+    }
 }

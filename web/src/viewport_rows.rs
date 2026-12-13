@@ -8,7 +8,7 @@ use exact_plan::TypeKind;
 use exact_plan_analysis::viewport_reads::Reads;
 
 // The data bake may stamp host answers as initial values and store readers.
-// Publish the viewport declarations the compiler supplied, then settle them
+// Publish the platform declarations the compiler supplied, then settle them
 // on the document's own runner before painting and on its carrier at activation.
 pub(crate) fn preserve_viewport_rows<T, E>(
     plan: &mut exact_plan::Plan,
@@ -17,7 +17,12 @@ pub(crate) fn preserve_viewport_rows<T, E>(
     let declarations: std::collections::BTreeMap<_, _> = plan
         .resources
         .iter()
-        .filter(|row| plan.str(row.source) == exact_plan_analysis::viewport::SOURCE)
+        .filter(|row| {
+            matches!(
+                plan.str(row.source),
+                exact_plan_analysis::viewport::SOURCE | crate::wall_time::SOURCE
+            )
+        })
         .map(|row| (row.name, (row.initial, row.initial_args, row.reader)))
         .collect();
     let result = specialize(plan)?;
@@ -41,14 +46,17 @@ fn shared_viewport(plan: &Plan) -> bool {
 }
 
 fn projected_viewport(plan: &Plan, reads: &Reads, gated: bool) -> bool {
-    shared_viewport(plan) || !topology::Watches::new(reads).is_empty() || gated
+    shared_viewport(plan)
+        || !crate::wall_time::reads(plan).is_empty()
+        || !topology::Watches::new(reads).is_empty()
+        || gated
 }
 
 fn sampled_fields(reads: &Reads) -> impl Iterator<Item = &'static str> + '_ {
     exact_plan_analysis::viewport::FIELDS
         .iter()
         .copied()
-        .filter(|name| reads.reads(name))
+        .filter(|name| *name != "accessibilityTextSize" && reads.reads(name))
 }
 
 fn viewport_sample(name: &str) -> Option<String> {
@@ -77,6 +85,9 @@ fn declaration_reads(plan: &Plan, row: &exact_plan::ResourcesRow) -> Reads {
 }
 
 pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    if plan.str(row.source) == crate::wall_time::SOURCE {
+        return crate::wall_time::row(plan, row, sampled_fields(&Reads::of(plan)).count());
+    }
     for (invalid, message) in [
         (!row.args.is_empty(), "exactViewport takes no arguments. Call exactViewport() without arguments"),
         (row.keep, "exactViewport cannot use keep. Remove keep to read the current document"),
@@ -100,24 +111,42 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let isolated = shared.then(|| declaration_reads(plan, row));
     let reads = isolated.as_ref().unwrap_or(&all);
     let baked = exact_plan_analysis::viewport::Viewport::default();
+    let optional_density = plan
+        .type_(row.ty)
+        .fields
+        .iter()
+        .map(|id| plan.field(id))
+        .any(|field| {
+            plan.str(field.name) == "devicePixelRatio"
+                && plan.type_(field.ty).kind == TypeKind::Option
+        });
+    let default = |name: &str| match name {
+        // Browsers have no native accessibility text categories.
+        "accessibilityTextSize" => Ok("false".to_owned()),
+        "devicePixelRatio" if !optional_density => Ok("1".to_owned()),
+        _ => value(&baked.field(name).expect("admitted viewport fact")),
+    };
     for f in plan.type_(row.ty).fields.iter() {
         let name = plan.str(plan.field(f).name);
+        names.push(name);
+        if name == "accessibilityTextSize" {
+            values.push(default(name)?);
+            continue;
+        }
         let sample = viewport_sample(name).ok_or_else(|| {
             format!("viewport.{name} is not provided on the web yet; use width, height or pointer")
         })?;
-        let default = || value(&baked.field(name).expect("admitted viewport fact"));
         let read = if projected && reads.reads(name) {
             let index = sampled_fields(&all)
                 .position(|field| field == name)
                 .expect("selected viewport fact");
-            format!("facts?facts[{index}]:{}", default()?)
+            format!("facts?facts[{index}]:{}", default(name)?)
         } else if !reads.reads(name) {
-            default()?
+            default(name)?
         } else {
             sample
         };
         values.push(read);
-        names.push(name);
     }
     let mut keys = Vec::new();
     for (index, name) in names.iter().enumerate().filter(|(_, n)| reads.reads(n)) {
@@ -161,33 +190,28 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
         } else {
             let values = names
                 .iter()
-                .map(|name| value(&baked.field(name).expect("admitted size")))
+                .map(|name| default(name))
                 .collect::<Checked<Vec<_>>>()?;
             (format!("[{}]", values.join(",")), true)
         };
-    let fields = names
-        .iter()
-        .enumerate()
-        .filter_map(|(i, name)| topology::Field::named(name).map(|field| (i, field)))
-        .collect::<Vec<_>>();
-    let value_valid = if !fields.is_empty() {
-        let valid = fields.iter().fold(
-            "Number.isInteger(n)&&n>=0".to_owned(),
-            |tail, (i, field)| format!("i==={i}?{}:{tail}", field.valid("n")),
-        );
-        let valid = if let Some(i) = names.iter().position(|name| *name == "pointer") {
-            format!("i==={i}?n==='fine'||n==='coarse'||n==='none':{valid}")
-        } else {
-            valid
+    let mut valid = "Number.isInteger(n)&&n>=0".to_owned();
+    let mut args = "n";
+    for (i, name) in names.iter().enumerate() {
+        let check = match *name {
+            "pointer" => "n==='fine'||n==='coarse'||n==='none'".to_owned(),
+            "accessibilityTextSize" => "n===false".to_owned(),
+            "devicePixelRatio" if optional_density => {
+                "n===null||(Number.isFinite(n)&&n>0)".to_owned()
+            }
+            _ => match topology::Field::named(name) {
+                Some(field) => field.valid("n"),
+                None => continue,
+            },
         };
-        format!("v.every((n,i)=>{valid})")
-    } else if let Some(index) = names.iter().position(|name| *name == "pointer") {
-        format!(
-            "v.every((n,i)=>i==={index}?n==='fine'||n==='coarse'||n==='none':Number.isInteger(n)&&n>=0)"
-        )
-    } else {
-        "v.every(n=>Number.isInteger(n)&&n>=0)".into()
-    };
+        valid = format!("i==={i}?{check}:{valid}");
+        args = "(n,i)";
+    }
+    let value_valid = format!("v.every({args}=>{valid})");
     let validation = format!(
         "Array.isArray(v)&&v.length==={}&&{value_valid}",
         names.len()
@@ -233,17 +257,6 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
             "do{changed=false;",
             "do{changed=false;for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}",
         )?;
-    } else {
-        runtime = replace(
-            &runtime,
-            "r.enabled=enabled;r.pending=enabled;",
-            "if(r.platform){platformGate(r,false);changed=true;continue;}r.enabled=enabled;r.pending=enabled;",
-        )?;
-        runtime = replace(
-            &runtime,
-            "resources.forEach((r,index)=>{if(!r.enabled)",
-            "resources.forEach((r,index)=>{if(r.platform){platformGate(r,forced.has(index));return;}if(!r.enabled)",
-        )?;
     }
     if transactional_sample {
         runtime = replace(
@@ -265,12 +278,8 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
             "let platformNeedsProjection=false,platformSampling=false,platformTurnFacts;\n",
         );
     }
-    let pointer = crate::viewport_pointer::subscriber(plan);
-    let resize = if projected {
-        read_fields.reads("width") || read_fields.reads("height")
-    } else {
-        pointer.as_ref().is_none_or(|pointer| pointer.resize)
-    };
+    let pointer = crate::viewport_pointer::subscriber(plan, &read_fields);
+    let resize = read_fields.reads("width") || read_fields.reads("height");
     let scalar_resize = resize && !projected && !gated;
     runtime.push_str(&platform_helpers(
         PLATFORM_RUNTIME,
@@ -306,12 +315,17 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
     } else {
         runtime.push_str("function platformFirst(){platformSample(true);}\n");
     }
+    let wall = crate::wall_time::reads(plan);
     if projected {
         runtime.push_str("let platformFacts;\n");
-        let values = sampled_fields(&read_fields)
+        let mut values = sampled_fields(&read_fields)
             .filter_map(viewport_sample)
-            .collect::<Vec<_>>()
-            .join(",");
+            .collect::<Vec<_>>();
+        if !wall.is_empty() {
+            runtime.push_str(&crate::wall_time::sample(plan));
+            values.push("...wallFacts()".into());
+        }
+        let values = values.join(",");
         use std::fmt::Write;
         writeln!(runtime, "function platformMeasure(){{return [{values}];}}").unwrap();
     }
@@ -369,13 +383,20 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         runtime.push_str("addEventListener('resize',platformChanged);");
     }
     if let Some(pointer) = &pointer {
-        runtime.push_str(&pointer.install);
+        runtime.push_str(pointer);
     }
     topology.install(&mut runtime, "platformTopologyChanged");
     if !topology.is_empty() {
         runtime.push_str("function platformTopologyChanged(){platformChanged();}");
     }
+    let wall_events = crate::wall_time::events(plan);
+    if let Some(events) = &wall_events {
+        runtime.push_str(events);
+    }
     runtime.push_str(PLATFORM_RETIRE);
+    if wall_events.is_some() {
+        runtime.push_str("wallStop();");
+    }
     if plan.facts.development {
         runtime.push_str("hostRetireStyles?.();");
     }
@@ -385,7 +406,7 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
     if pointer.is_some() {
         runtime.push_str("for(const [,list]of platformPointer)list.removeEventListener('change',platformChanged);");
     }
-    topology.close(&mut runtime);
+    topology.close(&mut runtime, "platformTopologyChanged");
     runtime.push_str(if plan.facts.development {
         PLATFORM_LIFETIME
     } else {

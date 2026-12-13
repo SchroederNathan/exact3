@@ -133,6 +133,9 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::AccessibilityPosInSet => Attribute("aria-posinset", Printer::Number, Target::Any),
         P::AccessibilitySetSize => Attribute("aria-setsize", Printer::Number, Target::Any),
         P::ImageSource => Attribute("src", Printer::Image, Target::Image),
+        P::Decoding => Attribute("decoding", Printer::String, Target::Image),
+        P::DefaultSurface => Inert("the browser paints its default popover surface"),
+        P::SafeAreaExtend => Inert("the browser paints the image within its authored box"),
         P::Loading => Attribute("loading", Printer::String, Target::Image),
         P::Fetchpriority => Attribute("fetchpriority", Printer::String, Target::Image),
         P::Placeholder => Attribute("placeholder", Printer::String, Target::Input),
@@ -142,6 +145,10 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Autocapitalize => Attribute("autocapitalize", Printer::String, Target::Input),
         P::Autocorrect => Attribute("autocorrect", Printer::String, Target::Input),
         P::Spellcheck => Attribute("spellcheck", Printer::String, Target::Input),
+        P::SearchResultsPlacement =>
+            Inert("the browser lays out the results in the authored tree and exposes aria-controls"),
+        P::SmartQuotes | P::SmartDashes | P::TextReplacement =>
+            Inert("the browser controls text substitutions in its editor"),
         P::Accept => Attribute("accept", Printer::String, Target::Input),
         P::Min => Attribute("min", Printer::String, Target::Input),
         P::Max => Attribute("max", Printer::String, Target::Value),
@@ -282,7 +289,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::IntersectMargin | P::ListRows |
         P::NavigationGrabber | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
         P::Start | P::End | P::TextReservation |
-        P::Decorations | P::DecorationStyles | P::DefaultSurface | P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
+        P::Decorations | P::DecorationStyles | P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
         P::AtomStyles | P::AtomFaces | P::Orientationlock | P::KeepMounted |
         P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
         P::SvgRelativeFontWeight | P::GlassInteractive | P::Tip | P::TipMessage |
@@ -356,6 +363,7 @@ const DATA_MARKERS: &[&str] = &[
     "selection",
     "submit",
     "window-item",
+    "world-options",
     ACTIVE_SITE_WORD,
 ];
 
@@ -480,12 +488,21 @@ fn publisher_data_names_are_reserved() {
     assert_eq!(unreserved(&seeded), [ACTIVE_SITE_WORD]);
 }
 
+#[path = "paint_parts.rs"]
+mod paint_parts;
+pub(crate) use paint_parts::{part_rule, surface_paint};
+
 pub(crate) fn data_name(word: &str) -> Result<String, String> {
     let name = format!("data-{word}");
     if !contract_lower::dataset::is_word(word) {
         return Err(format!("{name} needs lowercase words separated by hyphens"));
     }
-    if reserved_data(word, DATA_MARKERS) {
+    if reserved_data(word, DATA_MARKERS)
+        && contract_lower::part_colors::property(word).is_none()
+        && !contract_lower::dataset::PAINT_PARTS
+            .iter()
+            .any(|&(_, key, _)| word == key)
+    {
         return Err(format!(
             "{name} is reserved by the web host; choose another data word"
         ));
@@ -502,16 +519,41 @@ pub(crate) fn omitted(id: PropId, value: &str) -> bool {
         _ => false,
     }
 }
-pub(crate) fn live(plan: &Plan) -> bool {
+// Compare with the last request, since user scrolling changes the DOM value.
+pub(crate) const SCROLL_OFFSETS: &str = r#"
+function scrollOffsets(node,attrs){
+  for(const axis of ['scrollLeft','scrollTop']){
+    const value=attrs[axis];
+    if(value===undefined||node._offsets?.[axis]===value)continue;
+    (node._offsets??={})[axis]=value;
+    if(node.isConnected){
+      if(node[axis]!==value)node[axis]=value;
+    }else queueMicrotask(()=>{if(node.isConnected&&node._offsets[axis]===value)node[axis]=value;});
+  }
+}
+"#;
+
+pub(crate) fn offsets(plan: &Plan) -> bool {
     plan.view_bindings().any(|b| {
-        (b.kind == exact_plan::BindingKind::Prop
+        b.kind == exact_plan::BindingKind::Prop
             && matches!(
                 PropId::from_wire(b.id),
-                Some(PropId::Editable | PropId::RetainFocus)
+                Some(PropId::ScrollTop | PropId::ScrollLeft)
             )
-            && crate::active::reads_state(plan, b.expr))
-            || (dataset(&b) && crate::active::depends(plan, b.expr))
     })
+}
+
+pub(crate) fn live(plan: &Plan) -> bool {
+    offsets(plan)
+        || plan.view_bindings().any(|b| {
+            (b.kind == exact_plan::BindingKind::Prop
+                && matches!(
+                    PropId::from_wire(b.id),
+                    Some(PropId::Editable | PropId::RetainFocus)
+                )
+                && crate::active::reads_state(plan, b.expr))
+                || (dataset(&b) && crate::active::depends(plan, b.expr))
+        })
 }
 
 pub(crate) fn accepts(target: Target, tag: &str, namespace: &str) -> bool {
@@ -579,6 +621,9 @@ fn attribute_with_plan(
     namespace: &str,
     ids: &[String],
 ) -> Result<String, String> {
+    if matches!(id, PropId::ScrollTop | PropId::ScrollLeft) && plan.is_some() {
+        return Ok(String::new());
+    }
     if id == PropId::Dataset {
         let data: std::collections::BTreeMap<String, String> = serde_json::from_str(
             value
@@ -588,11 +633,17 @@ fn attribute_with_plan(
         .map_err(|_| "dataset needs a record of text values")?;
         let mut out = String::new();
         for (word, value) in data {
+            if contract_lower::part_colors::property(&word).is_some() {
+                continue;
+            }
             let name = if word == "exact-gesture" {
                 "data-exact-gesture".into()
             } else {
                 data_name(&word)?
             };
+            if let Some(plan) = plan {
+                part_rule(plan, &name, &value)?;
+            }
             if value.contains('\0') {
                 return Err(format!("{name} needs text without NUL"));
             }
@@ -874,6 +925,9 @@ pub(crate) fn expression_scoped(
     scope: &crate::expr::Scope,
     retained: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
+    if matches!(id, PropId::ScrollTop | PropId::ScrollLeft) {
+        return Ok(format!("'{}':{}", id.name(), retained()?));
+    }
     if let Disposition::AtSite(name, printer) = disposition(id) {
         return printer
             .present(plan, site, value.parse().ok())?
@@ -1019,7 +1073,12 @@ pub(crate) fn expression_scoped(
             _ => "",
         };
         let dims = crate::img_dims::js_attrs(plan, site, tag);
-        out = format!("{loading}decoding:'async',{dims}{out}");
+        let decoding = if has_prop(plan, site, PropId::Decoding) {
+            ""
+        } else {
+            "decoding:'async',"
+        };
+        out = format!("{loading}{decoding}{dims}{out}");
     }
     if id == PropId::AccessibilityLabel && tag == "img" {
         out = out.replacen("'aria-label':", "alt:", 1);
@@ -1314,7 +1373,12 @@ pub(crate) fn attribute_at(
             _ => "",
         };
         let dims = crate::img_dims::html_attrs(plan, site, tag);
-        out = format!("{loading} decoding=\"async\"{dims}{out}");
+        let decoding = if has_prop(plan, site, PropId::Decoding) {
+            ""
+        } else {
+            " decoding=\"async\""
+        };
+        out = format!("{loading}{decoding}{dims}{out}");
     }
     if id == PropId::AccessibilityLabel && tag == "img" {
         out = out.replacen(" aria-label=", " alt=", 1);
@@ -1323,44 +1387,25 @@ pub(crate) fn attribute_at(
 }
 
 pub(crate) fn image_runtime(plan: &Plan) -> String {
-    let base = crate::sanitize::image_runtime_js();
-    if plan.facts.asset_urls.is_empty() {
-        return base;
-    }
-    let map: std::collections::BTreeMap<String, String> = plan
-        .facts
-        .asset_urls
-        .iter()
-        .map(|(k, v)| (k.clone(), format!("/{v}")))
-        .collect();
-    let table = crate::sanitize::escape_inline_script(&serde_json::to_string(&map).unwrap());
-    base.replacen(
-        "return s;}",
-        &format!(
-            "const a={table},p=s.replace(/^\\//,''),i=p.search(/[?#]/),k=i<0?p:p.slice(0,i);return Object.hasOwn(a,k)?a[k]+(i<0?'':p.slice(i)):s;}}"
-        ),
-        1,
-    )
+    asset_runtime(plan, crate::sanitize::image_runtime_js(), "$imageAssets")
 }
 pub(crate) fn media_runtime(plan: &Plan) -> String {
-    let base = crate::sanitize::media_runtime_js();
+    asset_runtime(plan, crate::sanitize::media_runtime_js(), "$mediaAssets")
+}
+fn asset_runtime(plan: &Plan, base: String, name: &str) -> String {
     if plan.facts.asset_urls.is_empty() {
         return base;
     }
-    let map: std::collections::BTreeMap<String, String> = plan
-        .facts
-        .asset_urls
-        .iter()
-        .map(|(k, v)| (k.clone(), format!("/{v}")))
-        .collect();
-    let table = crate::sanitize::escape_inline_script(&serde_json::to_string(&map).unwrap());
-    base.replacen(
+    let urls = serde_json::to_string(&*plan.facts.asset_urls).unwrap();
+    let table = crate::sanitize::escape_inline_script(&urls);
+    let guard = base.replacen(
         "return s;}",
         &format!(
-            "const a={table},p=s.replace(/^\\//,''),i=p.search(/[?#]/),k=i<0?p:p.slice(0,i);return Object.hasOwn(a,k)?a[k]+(i<0?'':p.slice(i)):s;}}"
+            "const p=s.replace(/^\\//,''),i=p.search(/[?#]/),k=i<0?p:p.slice(0,i);return Object.hasOwn({name},k)?'/'+{name}[k]+(i<0?'':p.slice(i)):s;}}"
         ),
         1,
-    )
+    );
+    format!("const {name}={table};{guard}")
 }
 pub(crate) fn href_runtime() -> String {
     crate::sanitize::href_runtime_js(&[])

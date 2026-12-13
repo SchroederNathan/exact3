@@ -60,7 +60,7 @@ pub(crate) fn region(
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
     }
 }
-const STABLE_CURSOR: &str = "let cursor=parent.firstElementChild,focus;";
+pub(crate) const STABLE_CURSOR: &str = "let cursor=parent.firstElementChild,focus;";
 const DOM_HOOKS:&[(&str,&str)]=&[
         ("const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);", "const old=viewportOld(parent),next=new Map();parent._slots=next;"),
         ("let cursor=parent.firstElementChild;", "let cursor=viewportCursor(parent,parent.firstChild);"),
@@ -140,9 +140,6 @@ pub(crate) fn finish(plan: &Plan, mut source: String) -> Checked<String> {
     }
     if !plan.facts.drawings.enabled() {
         source = hook(&source, TURN_END.0, TURN_END.1)?;
-    }
-    if crate::bindings::scoped(plan) {
-        source=hook(&source,"cache.delete(key.slice(2));","cache.delete(key.slice(2));if(key.startsWith('b|viewport-list:'))viewportForget(key.slice(2));")?;
     }
     Ok(source)
 }
@@ -333,7 +330,7 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
         let anchors = TURN_HOOKS
             .iter()
             .map(|(from, _)| *from)
-            .chain([TURN_END.0, "cache.delete(key.slice(2));"])
+            .chain([TURN_END.0])
             .collect::<Vec<_>>();
         let source = anchors.join(";");
         assert!(finish(&plan, source.clone()).is_ok());

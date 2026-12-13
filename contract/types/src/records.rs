@@ -212,16 +212,14 @@ pub(crate) fn infer_fields(
     };
     let fields = &shapes.map[shape];
     let base = base(args);
-    if let Some(b) = base {
-        if matches!(mode, Fields::Record) {
-            return err(
-                "type-legacy-record-copy",
-                format!(
-                    "`{shape}(base, …)` was retired in Contract Slate (LLP 1249): write `base with {{ field: value, … }}` (or `base` directly when updating no fields)"
-                ),
-                b.span(),
-            );
-        }
+    if base.is_some() && matches!(mode, Fields::Record) {
+        return err(
+            "type-legacy-record-copy",
+            format!(
+                "`{shape}(base, …)` was retired in Contract Slate (LLP 1249): write `base with {{ field: value, … }}` (or `base` directly when updating no fields)"
+            ),
+            span,
+        );
     }
     if let Some(stray) = args
         .iter()
@@ -410,6 +408,21 @@ pub(crate) fn nominal(e: &mut TypeError, shapes: &Shapes, file: &contract_syntax
 mod tests {
     use super::RECORD_FIELD_WORK;
     use std::fmt::Write as _;
+
+    #[test]
+    fn nested_arguments_do_not_multiply_field_lookups() {
+        for (ty, literal) in [("number", "0"), (r#"enum<"a", "b">"#, r#""a""#)] {
+            let arg = (0..6).fold(String::from("r.value"), |x, _| {
+                format!("read(some([{x}, {literal}]))")
+            });
+            let src = format!("type Row = {{ value: {ty} }}\nfn read(xs: option<{ty}[]>) -> {ty} = {literal}\nfn run(r: Row) -> {ty} = {arg}\n");
+            let file = contract_syntax::parse(&src).unwrap();
+            RECORD_FIELD_WORK.set(0);
+            crate::check_declarations(&file, None).unwrap();
+            let work = RECORD_FIELD_WORK.get();
+            assert!(work <= 2, "{work} field lookups for {ty}");
+        }
+    }
 
     fn wide_record_source(field_count: usize, update_tail: &str) -> String {
         let mut src = String::from("type Wide = {\n");

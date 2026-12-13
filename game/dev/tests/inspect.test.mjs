@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { analyzeImage, binaryName, decodePng, formatReport, inspect, parseInspectArgs, verifyLookReport } from '../inspect.mjs';
 import { Refusal } from '../line.mjs';
-import { scratch } from './games.mjs';
+import { ENGINE, scratch } from './games.mjs';
 
 const root = scratch('inspect');
 afterAll(root.remove);
@@ -462,4 +462,92 @@ test('inspect --report emits no_on_screen_looks warning and refuses mismatched p
     () => verifyLookReport(makeHeldJson({ tick: 5 }), { width: 16, height: 12, tick: 5, hash: null }),
     err => err instanceof Refusal && /no valid --hash/.test(err.message),
   );
+});
+
+test('inspect locates sparse RGB changes even when the percentage rounds to zero', () => {
+  const w = 100, h = 70;
+  const baseline = new Uint8Array(w * h * 4);
+  const frame = baseline.slice();
+  frame[3] = 255; // Alpha alone is invisible in the presented RGB.
+  frame[0] = 1; // Below the two-level noise floor.
+  const compare = () => analyzeImage(frame, w, h, { prevRgba: baseline, hadInput: true });
+  assert.equal(analyzeImage(frame, w, h).changed_pixels, null);
+  assert.equal(compare().changed_pixels, 0);
+  assert.equal(compare().changed_bounds, null);
+  frame[4 * (w * 3 + 9) + 2] = 2;
+  frame[4 * (w * h - 1)] = 255;
+  const changed = compare();
+  assert.equal(changed.changed_pct, 0);
+  assert.equal(changed.changed_pixels, 2);
+  assert.deepEqual(changed.changed_bounds, [9, 3, w, h]);
+  assert(!changed.warnings.includes('input_had_no_effect'));
+});
+
+test('inspect reports the producer, authored location and source of a rejected shader', async () => {
+  const out = join(root.dir, 'rejected-shader');
+  const child = Bun.spawn([
+    process.execPath, join(ENGINE, 'game/dev/game.mjs'), '--dir', join(ENGINE, 'game/native'),
+    'inspect', '--example', 'rejected-shader', '--shot', 'bad:1', '--size', '96x64', '--out', out,
+  ], { stdout: 'ignore', stderr: 'pipe' });
+  const [status, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  assert.equal(status, 2, error);
+  assert.match(error, /held inspect shot failed/);
+  if (error.includes('no adapter; fix: install a GPU driver')) {
+    console.error('NOT RUN: inspect shader diagnostic needs a GPU adapter');
+    return;
+  }
+  const refusal = error.trim().split('\n').at(-1);
+  for (const detail of ['rain-ripples:3:16', 'reserved', '/*水🌊*/ let cast = true;"', 'correct the WGSL source']) {
+    assert(refusal.includes(detail), refusal);
+  }
+  assert(!existsSync(join(out, 'bad.png')));
+}, 600_000);
+
+test('inspect selects an example explicitly and rejects an ambiguous target', () => {
+  const args = parseInspectArgs(['--example', 'dusk'], root.dir);
+  assert.equal(args.example, 'dusk');
+  assert.throws(() => parseInspectArgs(['--bin', 'greybox', '--example', 'dusk'], root.dir), Refusal);
+});
+
+test('inspect renders playtest saves without advancing and refuses a different world', async () => {
+  const dir = join(root.dir, 'recorded');
+  mkdirSync(dir, { recursive: true });
+  const game = { dir, name: 'field', own: false };
+  const file = join(dir, 'steps.jsonl');
+  const hash = '0123456789abcdef';
+  const data = { world_hash: '0x' + hash, save_b64: 'AQID', bytes: 3 };
+  const reply = data => JSON.stringify({ ok: true, tick: '86', data });
+  writeFileSync(file, [reply({ accepted: true }), reply(data), reply(data)].join('\n'));
+  const args = ['--example', 'dusk', '--playtest', file];
+  const paths = [];
+  let rendered = hash;
+  const run = () => inspect(game, args, {
+    print: () => {},
+    buildBin: async (_game, name, _env, target) => {
+      assert.deepEqual([target, name], ['--example', 'dusk']);
+      return '/fake/dusk';
+    },
+    runShot: async (_exe, args) => {
+      const value = key => args[args.indexOf(key) + 1];
+      assert.equal(value('--ticks'), '0');
+      paths.push(value('--load'));
+      assert.deepEqual([...readFileSync(value('--load'))], [1, 2, 3]);
+      writeFileSync(value('--screenshot'), encodePng(makeRichRgba(16, 12), 16, 12));
+      writeFileSync(value('--report'), makeHeldJson({ tick: 86, hash: rendered }));
+      return { hash: rendered };
+    },
+  });
+  const result = await run();
+  assert.deepEqual(result.shots.map(s => s.ticks), [86, 86]);
+  assert.notEqual(result.shots[0].png, result.shots[1].png);
+  assert(!JSON.stringify(result).includes(data.save_b64));
+  rendered = '1111222233334444'; // A self-consistent native report for the wrong world.
+  await assert.rejects(run(), err => err instanceof Refusal && /world hash/.test(err.message));
+  assert(!existsSync(result.reportPath));
+  assert(paths.every(path => !existsSync(path)));
+  assert.throws(() => parseInspectArgs([...args, '--ticks', '10'], dir), Refusal);
+  for (const bad of [{}, { ...data, bytes: 4 }, { ...data, world_hash: null }, { ...data, save_b64: 'AQID?' }]) {
+    writeFileSync(file, reply(bad));
+    assert.throws(() => parseInspectArgs(args, dir), Refusal);
+  }
 });
