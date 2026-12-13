@@ -13,7 +13,7 @@ struct Review<const X: i32, const Y: i32, const Z: i32>;
 
 type Farmhouse = Review<-18, 4, -18>;
 type Barn = Review<24, 4, -21>;
-type Windmill = Review<15, 8, -13>;
+type Windmill = Review<15, 8, -12>;
 
 impl<const X: i32, const Y: i32, const Z: i32> Game for Review<X, Y, Z> {
     type Args = StormArgs;
