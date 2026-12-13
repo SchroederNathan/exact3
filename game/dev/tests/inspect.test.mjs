@@ -497,7 +497,7 @@ test('inspect reports the producer, authored location and source of a rejected s
     return;
   }
   const refusal = error.trim().split('\n').at(-1);
-  for (const detail of ['rain-ripples:3:16', 'reserved', '/*水🌊*/ let cast = true;', 'correct the WGSL source']) {
+  for (const detail of ['rain-ripples:3:16', 'reserved', '/*水🌊*/ let cast = true;"', 'correct the WGSL source']) {
     assert(refusal.includes(detail), refusal);
   }
   assert(!existsSync(join(out, 'bad.png')));

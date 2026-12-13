@@ -150,7 +150,7 @@ pub(crate) fn diagnostic(
             .saturating_sub(WIDTH / 2)
             .min(row.chars().count().saturating_sub(WIDTH));
         let mut chars = row.chars().skip(start);
-        reason.push_str(" | ");
+        reason.push_str(" | \"");
         if start > 0 {
             reason.push('…');
         }
@@ -158,6 +158,7 @@ pub(crate) fn diagnostic(
         if chars.next().is_some() {
             reason.push('…');
         }
+        reason.push('"');
     }
     reason.push_str("; fix: correct the WGSL source");
     Some(reason)
