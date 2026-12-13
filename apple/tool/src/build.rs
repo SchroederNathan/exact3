@@ -128,6 +128,7 @@ mod auth;
 mod canvas;
 pub mod delivery;
 pub(crate) mod haptics;
+mod motion;
 pub mod native_views;
 mod sdui;
 mod world;
@@ -173,6 +174,7 @@ use publication::{directory_bytes, launch_link, worlds};
 #[cfg(test)]
 use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
+pub use swift_hooks::window_hooks::SCROLL_EDGE_HOOKS;
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, TIER2_TEXT_C_HEADER,
     WORKER_ENGINE_C_HEADER,
@@ -493,16 +495,8 @@ fn build_at(
     );
     let (mut test_identifiers, mut accessibility_hidden, mut prompt_fields) = (false, false, false);
     let (mut vectors, mut delivery_json, mut sdui, mut auth) = (false, None, false, None);
-    let mut video = false;
     let mut image_load = false;
-    let mut native_views = false;
-    let mut select_control = false;
-    let mut material = false;
-    let mut box_shadow = false;
-    let mut transform = false;
-    let mut native_tab_bar = false;
-    let mut custom_fonts = false;
-    let mut app_fonts: Vec<String> = Vec::new();
+    let mut opt = swift_hooks::window_hooks::OptionalHosts::default();
     let (mut field_policy, mut field_input, mut field_keys, mut hover) =
         (false, false, false, false);
     let mut field_change = false;
@@ -591,70 +585,14 @@ fn build_at(
         }
         images = canvas_images
             || !canvas && (resident.is_some() || crate::selection::native(&plan, "Image"));
-        let uses_video = exact_core_link::plan_uses_video(&plan);
-        if canvas && uses_video {
-            return Err("plans combining Canvas and <video> are not yet supported on Apple".into());
-        }
-        video = !canvas && (resident.is_some() || uses_video);
-        if video {
-            sources.push(root().join("apple/video/VideoView.swift"));
-        }
-        let (has_native_views, app_native_sources) =
-            native_views::select(&plan, app_dir, canvas, resident.is_some())?;
-        native_views = has_native_views;
-        if native_views {
-            sources.push(root().join("apple/native-views/NativeViewHost.swift"));
-            sources.extend(app_native_sources);
-        }
-        let uses_select = exact_core_link::plan_uses_select(&plan);
-        select_control = !canvas && (resident.is_some() || dynamic_core || uses_select);
-        if select_control {
-            sources.push(root().join("apple/swift/Select.swift"));
-        }
-        let uses_material = exact_core_link::plan_uses_material(&plan);
-        if canvas && uses_material {
-            return Err(
-                "plans combining Canvas and native glass/materials are not yet supported on Apple"
-                    .into(),
-            );
-        }
-        material = !canvas && (resident.is_some() || uses_material);
-        if material {
-            sources.push(root().join("apple/glass/GlassHost.swift"));
-        }
-        let uses_box_shadow = exact_core_link::plan_uses_box_shadow(&plan);
-        box_shadow = !canvas && (resident.is_some() || uses_box_shadow);
-        if box_shadow {
-            sources.push(root().join("apple/shadow/BoxShadowHost.swift"));
-        }
-        let uses_transform = exact_core_link::plan_uses_translate(&plan)
-            || plan
-                .bindings
-                .iter()
-                .any(|b| exact_core_plan::presentation::selects(&b));
-        transform = !canvas && (resident.is_some() || uses_transform);
-        if transform {
-            sources.push(root().join("apple/transform/TransformHost.swift"));
-        }
-        let uses_native_tab_bar = exact_core_link::plan_uses_native_tab_bar(&plan);
-        if canvas && uses_native_tab_bar {
-            return Err(
-                "plans combining Canvas and native UITabBarController are not yet supported on Apple"
-                    .into(),
-            );
-        }
-        native_tab_bar = !canvas && (resident.is_some() || uses_native_tab_bar);
-        if native_tab_bar {
-            sources.push(root().join("apple/tabs/TabBarHost.swift"));
-        }
-        app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app_dir, &plan);
-        let uses_custom_fonts = !app_fonts.is_empty()
-            || exact_core_link::plan_uses_custom_fonts(&plan)
-            || exact_core_link::plan_uses_font_typography(&plan);
-        custom_fonts = resident.is_some() || dynamic_core || uses_custom_fonts;
-        if custom_fonts {
-            sources.push(root().join("apple/fonts/FontsHost.swift"));
-        }
+        opt = swift_hooks::window_hooks::select_optional_hosts(
+            &plan,
+            app_dir,
+            canvas,
+            resident.is_some(),
+            dynamic_core,
+            &mut sources,
+        )?;
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         let universal_images = resident.is_some() || dynamic_core;
@@ -692,7 +630,7 @@ fn build_at(
         let search = resident.is_some() || dynamic_core || crate::selection::header_search(&plan);
         nav_chrome |= search
             || crate::selection::navigation_chrome(&plan)
-            || native_tab_bar
+            || opt.native_tab_bar
             || (owner.enabled && owner.routed);
         if hrefs {
             sources.push(root().join("apple/swift/Href.swift"));
@@ -722,7 +660,7 @@ fn build_at(
         accessibility |= alerts;
         let all_fields = resident.is_some() || dynamic_core;
         field = all_fields || crate::selection::native(&plan, "Field");
-        keyboard_host = field || fold_env || native_views;
+        keyboard_host = field || fold_env || opt.native_views;
         let padded_fields = field && (all_fields || crate::selection::field_insets(&plan));
         let textarea = field && (all_fields || crate::selection::textarea(&plan));
         captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
@@ -763,13 +701,13 @@ fn build_at(
         own.set_gestures(gestures);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
         let native_interactions =
-            alerts || hrefs || field_keys || hover || gesture_commits || search;
+            alerts || hrefs || field_keys || hover || gesture_commits || search || opt.refresh;
         captured_inputs::add_event_sources(
             &mut sources,
             &plan,
             field && origin.is_none(),
             all_fields || canvas_field_events,
-            native_interactions || canvas_field_events || native_views || image_load,
+            native_interactions || canvas_field_events || opt.native_views || image_load,
         );
         native_hints |= crate::selection::native_hints(&plan)
             || padded_fields
@@ -783,13 +721,16 @@ fn build_at(
             || field_policy
             || hover
             || gestures
-            || video
-            || native_views
-            || select_control
-            || material
-            || box_shadow
-            || transform
-            || native_tab_bar
+            || opt.video
+            || opt.native_views
+            || opt.select_control
+            || opt.material
+            || opt.box_shadow
+            || opt.transform
+            || opt.scroll_edge
+            || opt.refresh
+            || opt.motion
+            || opt.native_tab_bar
             || image_load;
         if alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
@@ -828,10 +769,11 @@ fn build_at(
             || dynamic_core
             || colour_scopes
             || hover
-            || material
-            || box_shadow
-            || transform
-            || native_tab_bar
+            || opt.material
+            || opt.box_shadow
+            || opt.transform
+            || opt.motion
+            || opt.native_tab_bar
             || crate::selection::appearance(&plan);
         let plan_paints = crate::selection::emits_paint(&plan);
         box_paint = plan_paints || resident.is_some() || dynamic_core || notes_checks;
@@ -875,10 +817,10 @@ fn build_at(
                 dialogs.is_some(),
             )
         };
-        let worker_native_hints = native_hints && !uses_transform;
+        let worker_native_hints = native_hints && !opt.uses_transform;
         let worker_engine = swift_hooks::worker_engine_enabled(
             reports,
-            uses_transform,
+            opt.uses_transform,
             clock,
             own.is_core(),
             text_styles,
@@ -899,13 +841,16 @@ fn build_at(
             && !alerts
             && !hrefs
             && !gestures
-            && !video
-            && !native_views
+            && !opt.video
+            && !opt.native_views
             && !image_load
-            && !select_control
-            && !material
-            && !box_shadow
-            && !native_tab_bar
+            && !opt.select_control
+            && !opt.material
+            && !opt.box_shadow
+            && !opt.scroll_edge
+            && !opt.refresh
+            && !opt.motion
+            && !opt.native_tab_bar
             && !hover
             && !visual_effects
             && !snap
@@ -1043,7 +988,7 @@ fn build_at(
         if clock {
             sources.push(root().join("apple/swift/Wake.swift"));
         }
-        if button || field || select_control || colour_scopes || hrefs {
+        if button || field || opt.select_control || colour_scopes || hrefs {
             sources.push(root().join("apple/swift/Control.swift"));
         }
         if button {
@@ -1163,14 +1108,17 @@ fn build_at(
             image_edges: images && (universal_images || images::uses_edges(&plan)),
             symbol_paint: images && (universal_images || images::uses_symbol_paint(&plan)),
             image_load,
-            video,
-            native_views,
-            select_control,
-            material,
-            box_shadow,
-            transform,
-            native_tab_bar,
-            custom_fonts,
+            video: opt.video,
+            native_views: opt.native_views,
+            select_control: opt.select_control,
+            material: opt.material,
+            box_shadow: opt.box_shadow,
+            transform: opt.transform,
+            scroll_edge: opt.scroll_edge,
+            refresh: opt.refresh,
+            motion: opt.motion,
+            native_tab_bar: opt.native_tab_bar,
+            custom_fonts: opt.custom_fonts,
             hover,
             visual_effects,
             document_head,
@@ -1294,7 +1242,7 @@ fn build_at(
         images::refresh_assets(
             &bundle,
             app_dir,
-            images || canvas || video || !app_fonts.is_empty(),
+            images || canvas || opt.video || !opt.app_fonts.is_empty(),
         )?;
         haptics.stage(&bundle)?;
         let stacks_file = bundle.join("font-stacks.json");
@@ -1325,16 +1273,7 @@ fn build_at(
         );
         fs::write(out.join("Scene.h"), scene_h).map_err(|e| e.to_string())?;
         fs::write(out.join("Scene.swift"), scene_swift).map_err(|e| e.to_string())?;
-        if own.is_tier2() {
-            fs::write(out.join("ExglWire.swift"), exact_scene::EXGL_SWIFT)
-                .map_err(|e| e.to_string())?;
-            sources.push(out.join("ExglWire.swift"));
-        }
-        if box_shadow {
-            fs::write(out.join("ShadowWire.swift"), exact_scene::SHADOW_SWIFT)
-                .map_err(|e| e.to_string())?;
-            sources.push(out.join("ShadowWire.swift"));
-        }
+        motion::emit_wire_sources(&out, own.is_tier2(), opt.box_shadow, opt.motion, &mut sources)?;
         sources.extend([
             out.join("Scene.swift"),
             root().join("apple/swift/Applier.swift"),
@@ -1414,15 +1353,18 @@ fn build_at(
             own: &own,
             images,
             image_load,
-            video,
-            native_views,
-            select_control,
-            material,
-            box_shadow,
-            transform,
-            native_tab_bar,
-            custom_fonts,
-            app_fonts: &app_fonts,
+            video: opt.video,
+            native_views: opt.native_views,
+            select_control: opt.select_control,
+            material: opt.material,
+            box_shadow: opt.box_shadow,
+            transform: opt.transform,
+            scroll_edge: opt.scroll_edge,
+            refresh: opt.refresh,
+            motion: opt.motion,
+            native_tab_bar: opt.native_tab_bar,
+            custom_fonts: opt.custom_fonts,
+            app_fonts: &opt.app_fonts,
             vectors,
             sdui,
             canvas,

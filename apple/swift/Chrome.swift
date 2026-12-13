@@ -238,7 +238,7 @@ extension SessionView {
     guard let s = snapshot else { return }
     for modalGroup in modalEntryGroups() {
       guard let nav = modals.navigation[modalGroup.group] else { continue }
-      applyPanelChrome(nav, modalGroup.entries, s)
+      applyPanelChrome(nav, modalGroup.entries, s, group: modalGroup.group)
     }
     if let (nav, entry) = inspectorChrome(self) {
       applyPanelChrome(nav, [entry], s)
@@ -246,7 +246,7 @@ extension SessionView {
     scheduleModalBoundsSyncHook(self)
   }
   private func applyPanelChrome(
-    _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot
+    _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot, group: UInt32? = nil
   ) {
     nav.navigationBar.prefersLargeTitles = entries.contains {
       chrome($0.node)?.large == 1
@@ -272,6 +272,7 @@ extension SessionView {
     let hidden =
       entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 }
       ?? (entries.count <= 1)
+    if let group, deferPendingModalBarHidden(self, group: group, hidden: hidden) { return }
     nav.setNavigationBarHidden(hidden, animated: false)
     nav.view.layoutIfNeeded()
   }
@@ -309,8 +310,10 @@ extension SessionView {
         }
         let hidden =
           colGroup.last.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (colGroup.count <= 1)
-        nav.setNavigationBarHidden(hidden, animated: false)
-        nav.view.layoutIfNeeded()
+        if col != 0 || !deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden) {
+          nav.setNavigationBarHidden(hidden, animated: false)
+          nav.view.layoutIfNeeded()
+        }
       }
     }
     if changed {
@@ -338,7 +341,7 @@ extension SessionView {
       guard let view = views[id] else { continue }
       let row: ExactSceneCovered? = s.row(id, .covered)
       worked("visibility", id)
-      let hidden = row?.whole == 1
+      let hidden = row?.whole == 1 || isHiddenMaterialChildHook(self, id)
       if view.isHidden != hidden { view.isHidden = hidden }
     }
     if let cache = ChromeBarCache.attached(to: self) {
@@ -354,3 +357,12 @@ private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
 @inline(__always)
 private func inspectorChrome<T: UIView>(_: T) -> (UINavigationController, ExactSceneEntry)? { nil }
+@MainActor @inline(__always)
+private func isHiddenMaterialChildHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
+@inline(__always)
+private func deferPendingNavigationBarHidden<T: UIView>(_: T, outlet: UInt32, hidden: Bool) -> Bool
+{ false }
+@inline(__always)
+private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
+  false
+}

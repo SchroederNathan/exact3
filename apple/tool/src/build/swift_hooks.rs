@@ -4,7 +4,7 @@ mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};
 pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
 #[path = "window_hooks.rs"]
-mod window_hooks;
+pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
 /// C header declarations for the opt-in `ibex3` app carrier (`exact-apple-session --features ibex-carrier`).
@@ -270,6 +270,9 @@ pub(super) struct SwiftHooks {
     pub material: bool,
     pub box_shadow: bool,
     pub transform: bool,
+    pub scroll_edge: bool,
+    pub refresh: bool,
+    pub motion: bool,
     pub native_tab_bar: bool,
     pub custom_fonts: bool,
     pub hover: bool,
@@ -625,7 +628,7 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func detachGestureBridge(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func detachAllGestureBridges() {}\n");
         }
-        if self.gestures || self.transform {
+        if self.gestures || self.transform || self.motion {
             out.push_str("  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if CATransform3DIsIdentity(v.layer.transform) { if v.frame != f { v.frame = f } } else { (v.bounds.size, v.center) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n");
             out.push_str("  @inline(__always) func frameLayer(_ l: CALayer, _ f: CGRect) { if CATransform3DIsIdentity(l.transform) { if l.frame != f { l.frame = f } } else { (l.bounds.size, l.position) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n");
         } else {
@@ -926,28 +929,26 @@ impl SwiftHooks {
 
     fn emit_host_hooks(&self, out: &mut String) {
         if self.test_identifiers {
+            let publisher = if self.scene_content {
+                "view is SceneContent"
+            } else {
+                "false"
+            };
+            let _ = writeln!(
+                out,
+                "@inline(__always) func isSceneContentPublisher(_ view: UIView) -> Bool {{ {publisher} }}"
+            );
             if self.scroll_only_automation_seed {
                 out.push_str(
-                    "@available(iOS 17.0, *) extension SessionView {\n  func rootAutomationList(_ elements: [Any]) -> [Any] { automationList(elements) }\n}\n",
+                    "@available(iOS 17.0, *) extension UIView {\n  func rootAutomationList(_ elements: [Any]) -> [Any] { automationList(elements) }\n}\n@available(iOS 17.0, *) @MainActor @inline(__always) func containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any] { isSceneContentPublisher(view) ? view.automationList(elements) : elements }\n",
                 );
-            } else {
-                let publisher = if self.scene_content {
-                    "view is SceneContent"
+                out.push_str(if self.scroll {
+                    include_str!("../../../swift/AutomationScroll.swift")
                 } else {
-                    "false"
-                };
-                let _ = writeln!(
-                    out,
-                    "@inline(__always) func isSceneContentPublisher(_ view: UIView) -> Bool {{ {publisher} }}"
-                );
-                out.push_str(include_str!("../../../swift/AutomationList.swift"));
-            }
-            if self.scroll {
-                out.push_str(include_str!("../../../swift/AutomationScroll.swift"));
+                    "@available(iOS 17.0, *) extension UIView {\n  @inline(__always) func automationList(_ elements: [Any]) -> [Any] { elements }\n}\n"
+                });
             } else {
-                out.push_str("@available(iOS 17.0, *) extension UIView {\n");
-                out.push_str("  @inline(__always) func automationList(_ elements: [Any]) -> [Any] { elements }\n");
-                out.push_str("}\n");
+                out.push_str(include_str!("../../../swift/AutomationList.swift"));
             }
         }
         if self.appearance {
@@ -1063,8 +1064,9 @@ impl SwiftHooks {
                  @MainActor @inline(__always) func prepareButtonMaterialHook(_ view: SessionView, _ id: UInt32) { view.prepareButtonMaterial(id) }\n\
                  @MainActor @inline(__always) func materialMountTargetHook(_ view: SessionView, _ child: UIView) -> UIView { view.materialMountTarget(for: child) }\n\
                  @MainActor @inline(__always) func clipMaterialCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipMaterialCorners(id, layer) }\n\
-                 @MainActor @inline(__always) func retireMaterial(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.retireMaterialView(id, child) }\n\
+                 @MainActor @inline(__always) func retireMaterial(_ view: SessionView, _ id: UInt32, _ child: UIView, keepingDisplay: Bool) { view.retireMaterialView(id, child, keepingDisplay: keepingDisplay) }\n\
                  @MainActor @inline(__always) func resetRecycledMaterial(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledMaterialView(id, child) }\n\
+                 @MainActor @inline(__always) func isHiddenMaterialChildHook(_ view: SessionView, _ id: UInt32) -> Bool { view.isHiddenMaterialChild(id) }\n\
                  @MainActor @inline(__always) func refreshMaterialAppearanceHook(_ view: SessionView) { view.refreshMaterialAppearance() }\n\
                  @MainActor @inline(__always) func closeMaterialHost(_ view: SessionView) { view.detachMaterialHost() }\n",
             );
@@ -1089,6 +1091,15 @@ impl SwiftHooks {
                  @MainActor @inline(__always) func resetRecycledTransform(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledTransformView(id, child) }\n\
                  @MainActor @inline(__always) func closeTransformHost(_ view: SessionView) { view.detachTransformHost() }\n",
             );
+        }
+        if self.scroll_edge {
+            out.push_str(window_hooks::SCROLL_EDGE_HOOKS);
+        }
+        if self.refresh {
+            out.push_str(super::swift_link::REFRESH_HOOKS);
+        }
+        if self.motion {
+            out.push_str(super::motion::MOTION_HOOKS);
         }
         if self.native_tab_bar {
             out.push_str(

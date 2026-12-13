@@ -241,7 +241,8 @@ import UIKit
             let kids = modalScoped(children())
             containerAccess.insert(ObjectIdentifier(container))
             #if TEST_IDENTIFIERS
-              setContainerElements(container, kids, forAutomation: forAutomation)
+              setContainerElements(
+                container, kids, forAutomation: forAutomation, modal: modal as? NSObject)
             #else
               container.accessibilityElements = kids
             #endif
@@ -274,7 +275,8 @@ import UIKit
           }
           #if TEST_IDENTIFIERS
             if forAutomation && role.control {
-              setContainerElements(element, children(), forAutomation: true)
+              setContainerElements(
+                element, children(), forAutomation: true, modal: modal as? NSObject)
             }
           #endif
           return [element] + (role.control ? [] : children())

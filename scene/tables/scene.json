@@ -871,7 +871,9 @@
     },
     {
       "name": "inspector",
-      "from": ["inspector"]
+      "from": [
+        "inspector"
+      ]
     }
   ],
   "observations": [
@@ -3356,7 +3358,10 @@
         [
           "keyboard_dismissal",
           "u32",
-          [0, 4]
+          [
+            0,
+            4
+          ]
         ]
       ]
     },
@@ -3391,11 +3396,26 @@
         "node"
       ],
       "fields": [
-        ["node", "u32"],
-        ["top", "f32"],
-        ["right", "f32"],
-        ["bottom", "f32"],
-        ["left", "f32"]
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "top",
+          "f32"
+        ],
+        [
+          "right",
+          "f32"
+        ],
+        [
+          "bottom",
+          "f32"
+        ],
+        [
+          "left",
+          "f32"
+        ]
       ]
     },
     {
@@ -3478,6 +3498,146 @@
           "str"
         ]
       ]
+    },
+    {
+      "name": "ScrollEdge",
+      "rows": "scroll_edges",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "effect",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ]
+      ],
+      "rules": {
+        "effect": "0=automatic, 1=soft, 2=hard, 3=none (ScrollEdgeEffect ordinal, LLP 1077 D16)"
+      }
+    },
+    {
+      "name": "Refresh",
+      "rows": "refreshes",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "flags",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ]
+      ],
+      "rules": {
+        "flags": "bit 0 refreshing, bit 1 has_handler"
+      }
+    },
+    {
+      "name": "PressFeedback",
+      "rows": "press_feedback",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "opacity",
+          "f32",
+          [
+            0.0,
+            1.0
+          ]
+        ],
+        [
+          "scale",
+          "f32",
+          "finite_nonneg"
+        ],
+        [
+          "bg_light",
+          "u32"
+        ],
+        [
+          "bg_dark",
+          "u32"
+        ],
+        [
+          "flags",
+          "u32",
+          [
+            0,
+            15
+          ]
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "flags": "bit 0 has_opacity (multiply), bit 1 opacity_absolute (press_opacity_to), bit 2 has_scale, bit 3 has_bg"
+      }
+    },
+    {
+      "name": "KeyframeAnim",
+      "rows": "keyframe_anims",
+      "feature": "native",
+      "presented": true,
+      "text_codec": "exka",
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "flags",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "wire",
+          "str"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "flags": "bit 0 has_enter, bit 1 has_exit; wire is base64-encoded EXKA v1 enter+exit keyframe payload"
+      }
     },
     {
       "name": "ColourRoles",
@@ -4105,8 +4265,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 64,
-  "admission_version": 65,
+  "native_version": 66,
+  "admission_version": 67,
   "field_traits": {
     "content": [
       [
@@ -4511,6 +4671,10 @@
     [
       "pointer-up",
       27
+    ],
+    [
+      "refresh",
+      28
     ]
   ],
   "native_field_events": [],
@@ -4551,7 +4715,14 @@
     "box_shadow": "shadows",
     "translate": "transforms",
     "translate_percent": "transforms",
-    "translate_z": "transforms"
+    "translate_z": "transforms",
+    "scroll_edge_effect": "scroll_edge",
+    "press_opacity": "press_feedback",
+    "press_opacity_to": "press_feedback",
+    "press_scale": "press_feedback",
+    "press_background_color": "press_feedback",
+    "animation": "keyframe_anim",
+    "exit_animation": "keyframe_anim"
   },
   "appearance_sources": {
     "hit-testing": "https://developer.apple.com/documentation/uikit/uiview/hittest(_:with:)",
@@ -4671,8 +4842,8 @@
   },
   "vector_version": 147,
   "typography_vector_version": 148,
-  "native_vector_version": 149,
-  "admission_vector_version": 150,
+  "native_vector_version": 151,
+  "admission_vector_version": 152,
   "vector_kinds": [
     {
       "name": "Svg",

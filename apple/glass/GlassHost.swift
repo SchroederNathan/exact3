@@ -39,8 +39,14 @@ final class GlassHost {
     }
   }
 
+  private struct HiddenButtonImage {
+    let ownerId: UInt32
+    weak var view: UIView?
+  }
+
   private var entries: [UInt32: Entry] = [:]
   private var styledButtons: Set<UInt32> = []
+  private var hiddenButtonImages: [UInt32: HiddenButtonImage] = [:]
 
   private static func assocKey() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(GlassHostAssocKey.token).toOpaque())
@@ -62,8 +68,19 @@ final class GlassHost {
     for entry in host.entries.values {
       entry.effectView.removeFromSuperview()
     }
+    for id in host.styledButtons {
+      (view.views[id] as? UIButton)?.configuration = nil
+    }
+    for (imageId, hidden) in host.hiddenButtonImages {
+      if let child = hidden.view ?? view.views[imageId], child.isHidden,
+        !(view.views[imageId] === child && isCoveredByChrome(imageId, on: view))
+      {
+        child.isHidden = false
+      }
+    }
     host.entries.removeAll()
     host.styledButtons.removeAll()
+    host.hiddenButtonImages.removeAll()
     objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
@@ -76,6 +93,10 @@ final class GlassHost {
     return entry.effectView.contentView
   }
 
+  func isHiddenButtonImage(_ id: UInt32) -> Bool {
+    hiddenButtonImages[id] != nil
+  }
+
   func sync(_ id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot, let node = snapshot.node(id),
       let hostView = session.views[id]
@@ -83,25 +104,26 @@ final class GlassHost {
       retire(id, on: session)
       return
     }
+    syncHiddenButtonImageIfOwned(id, view: hostView, snapshot: snapshot, on: session)
     guard let row: ExactSceneMaterial = snapshot.row(id, .material) else {
-      clearButtonStyleIfNeeded(id, view: hostView)
-      retire(id, restoringTo: hostView, on: session)
+      clearButtonStyleIfNeeded(id, view: hostView, on: session)
+      retireEffect(id, restoringTo: hostView, on: session)
       return
     }
 
     // Native button styles (`buttonStyle="glass"`, `"prominent-glass"`, etc.) apply to `UIButton`.
     if let button = hostView as? UIButton, row.button_style != 0 {
-      retire(id, restoringTo: hostView, on: session)
+      retireEffect(id, restoringTo: hostView, on: session)
       styledButtons.insert(id)
       applyButtonStyle(button, id: id, row: row, session: session)
       return
     }
-    clearButtonStyleIfNeeded(id, view: hostView)
+    clearButtonStyleIfNeeded(id, view: hostView, on: session)
 
     let isGroup = row.group != 0
     let hasMaterial = row.material != 0
     guard isGroup || hasMaterial else {
-      retire(id, restoringTo: hostView, on: session)
+      retireEffect(id, restoringTo: hostView, on: session)
       return
     }
 
@@ -180,7 +202,7 @@ final class GlassHost {
         row.tinted != 0 && ((row.tint_light & 0xFF) != 0 || (row.tint_dark & 0xFF) != 0)
       let tint =
         hasVisibleTint
-        ? dynamicColor(light: row.tint_light, dark: row.tint_dark)
+        ? Self.dynamicColor(light: row.tint_light, dark: row.tint_dark)
         : nil
       applyEffect(
         to: entry.effectView,
@@ -223,13 +245,28 @@ final class GlassHost {
 
   func retire(
     _ id: UInt32, restoringTo parent: UIView? = nil, on session: SessionView? = nil,
-    removingNode: Bool = false
+    removingNode: Bool = false, keepingDisplay: Bool = false
   ) {
+    if keepingDisplay {
+      styledButtons.remove(id)
+      hiddenButtonImages = hiddenButtonImages.filter { $0.key != id && $0.value.ownerId != id }
+      entries.removeValue(forKey: id)
+      return
+    }
     if let parent {
-      clearButtonStyleIfNeeded(id, view: parent)
+      clearButtonStyleIfNeeded(id, view: parent, on: session)
     } else {
       styledButtons.remove(id)
+      releaseHiddenButtonImages(for: id, on: session)
     }
+    releaseHiddenImage(id, view: parent, on: session)
+    retireEffect(id, restoringTo: parent, on: session, removingNode: removingNode)
+  }
+
+  private func retireEffect(
+    _ id: UInt32, restoringTo parent: UIView? = nil, on session: SessionView? = nil,
+    removingNode: Bool = false
+  ) {
     guard let entry = entries.removeValue(forKey: id) else { return }
     if !removingNode, let parent = parent ?? entry.effectView.superview {
       reparentChildren(from: entry.effectView.contentView, to: parent)
@@ -249,13 +286,76 @@ final class GlassHost {
     }
   }
 
-  func clearButtonStyle(_ id: UInt32, view: UIView) {
-    clearButtonStyleIfNeeded(id, view: view)
+  func clearButtonStyle(_ id: UInt32, view: UIView, on session: SessionView? = nil) {
+    clearButtonStyleIfNeeded(id, view: view, on: session)
   }
 
-  private func clearButtonStyleIfNeeded(_ id: UInt32, view: UIView) {
+  private func clearButtonStyleIfNeeded(_ id: UInt32, view: UIView, on session: SessionView?) {
+    releaseHiddenButtonImages(for: id, on: session)
     guard styledButtons.remove(id) != nil, let button = view as? UIButton else { return }
     button.configuration = nil
+  }
+
+  private static func isCoveredByChrome(_ nodeId: UInt32, on session: SessionView?) -> Bool {
+    #if NAV_CHROME
+      return (session?.snapshot?.row(nodeId, .covered) as ExactSceneCovered?)?.whole == 1
+    #else
+      return false
+    #endif
+  }
+
+  private func isDescendant(_ id: UInt32, of ancestor: UInt32, in snapshot: Snapshot) -> Bool {
+    var at = snapshot.parent(id)
+    while at >= 0 {
+      if UInt32(at) == ancestor { return true }
+      at = snapshot.parent(UInt32(at))
+    }
+    return false
+  }
+
+  private func syncHiddenButtonImageIfOwned(
+    _ id: UInt32, view: UIView, snapshot: Snapshot, on session: SessionView
+  ) {
+    guard let hidden = hiddenButtonImages[id] else { return }
+    if styledButtons.contains(hidden.ownerId), isDescendant(id, of: hidden.ownerId, in: snapshot) {
+      hiddenButtonImages[id] = HiddenButtonImage(ownerId: hidden.ownerId, view: view)
+      if !view.isHidden { view.isHidden = true }
+    } else {
+      releaseHiddenImage(id, view: view, on: session)
+    }
+  }
+
+  private func claimHiddenButtonImage(buttonId: UInt32, imageId: UInt32, on session: SessionView) {
+    let stale = hiddenButtonImages.compactMap {
+      $0.value.ownerId == buttonId && $0.key != imageId ? $0.key : nil
+    }
+    for oldId in stale {
+      releaseHiddenImage(oldId, view: nil, on: session)
+    }
+    let childView = session.views[imageId]
+    hiddenButtonImages[imageId] = HiddenButtonImage(ownerId: buttonId, view: childView)
+    if let childView, !childView.isHidden {
+      childView.isHidden = true
+    }
+  }
+
+  private func releaseHiddenButtonImages(for buttonId: UInt32, on session: SessionView?) {
+    guard !hiddenButtonImages.isEmpty else { return }
+    let owned = hiddenButtonImages.compactMap { $0.value.ownerId == buttonId ? $0.key : nil }
+    for imageId in owned {
+      releaseHiddenImage(imageId, view: nil, on: session)
+    }
+  }
+
+  private func releaseHiddenImage(_ imageId: UInt32, view: UIView?, on session: SessionView?) {
+    guard let hidden = hiddenButtonImages.removeValue(forKey: imageId) else { return }
+    guard let childView = view ?? hidden.view ?? session?.views[imageId], childView.isHidden else {
+      return
+    }
+    if session?.views[imageId] === childView && Self.isCoveredByChrome(imageId, on: session) {
+      return
+    }
+    childView.isHidden = false
   }
 
   private func reparentChildren(from source: UIView, to target: UIView) {
@@ -361,6 +461,7 @@ final class GlassHost {
     _ button: UIButton, id: UInt32, row: ExactSceneMaterial, session: SessionView
   ) {
     var config = buttonConfiguration(for: row.button_style)
+    var claimedImageId: UInt32?
     if let snapshot = session.snapshot {
       let ids = snapshot.subtree([id])
       let text = ids.map { snapshot.text($0) }.filter { !$0.isEmpty }.joined(separator: " ")
@@ -386,14 +487,122 @@ final class GlassHost {
       if let ink: ExactSceneTextColour = ids.compactMap({
         snapshot.row($0, .textcolour) as ExactSceneTextColour?
       }).first {
-        config.baseForegroundColor = dynamicColor(light: ink.light, dark: ink.dark)
+        config.baseForegroundColor = Self.dynamicColor(light: ink.light, dark: ink.dark)
       }
+      #if IMAGES
+        if let symbol = buttonSymbolImage(
+          ids: ids, buttonId: id, snapshot: snapshot, session: session)
+        {
+          config.image = symbol.image
+          config.preferredSymbolConfigurationForImage = symbol.configuration
+          if !text.isEmpty {
+            config.imagePadding = 6
+          }
+          if let tint = symbol.tint {
+            if config.baseForegroundColor == nil {
+              config.baseForegroundColor = tint
+            } else {
+              config.imageColorTransformer = UIConfigurationColorTransformer { _ in tint }
+            }
+          }
+          claimedImageId = symbol.nodeId
+        }
+      #endif
+    }
+    if let imageId = claimedImageId {
+      claimHiddenButtonImage(buttonId: id, imageId: imageId, on: session)
+    } else {
+      releaseHiddenButtonImages(for: id, on: session)
     }
     if row.tinted != 0 && ((row.tint_light & 0xFF) != 0 || (row.tint_dark & 0xFF) != 0) {
-      config.baseBackgroundColor = dynamicColor(light: row.tint_light, dark: row.tint_dark)
+      config.baseBackgroundColor = Self.dynamicColor(light: row.tint_light, dark: row.tint_dark)
     }
     button.configuration = config
   }
+
+  #if IMAGES
+    private func buttonSymbolImage(
+      ids: [UInt32], buttonId: UInt32, snapshot: Snapshot, session: SessionView
+    ) -> (
+      nodeId: UInt32, image: UIImage, configuration: UIImage.SymbolConfiguration, tint: UIColor?
+    )? {
+      for childId in ids where childId != buttonId {
+        guard let imgRow: ExactSceneImageSource = snapshot.row(childId, .imagesource),
+          imgRow.kind == 2
+        else { continue }
+        let symbolName = session.currentImageSource(snapshot, childId)
+        guard !symbolName.isEmpty else { continue }
+        let symConfig = symbolConfiguration(
+          for: childId, buttonId: buttonId, ids: ids, snapshot: snapshot, session: session)
+        guard let image = UIImage(systemName: symbolName, withConfiguration: symConfig) else {
+          continue
+        }
+        let tint: UIColor?
+        if let imgStyle: ExactSceneImageStyle = snapshot.row(childId, .imagestyle),
+          imgStyle.tint == 1
+        {
+          tint = Self.dynamicColor(light: imgStyle.light, dark: imgStyle.dark)
+        } else {
+          tint = nil
+        }
+        return (childId, image, symConfig, tint)
+      }
+      return nil
+    }
+
+    private func symbolConfiguration(
+      for imageId: UInt32, buttonId: UInt32, ids: [UInt32], snapshot: Snapshot,
+      session: SessionView
+    ) -> UIImage.SymbolConfiguration {
+      let validSize: (Float?) -> Float? = { size in
+        guard let size, size.isFinite, size > 0 else { return nil }
+        return size
+      }
+      let authoredSize =
+        validSize(snapshot.font(imageId))
+        ?? validSize(snapshot.font(buttonId))
+        ?? ids.compactMap { validSize(snapshot.font($0)) }.first
+      #if TEXT_STYLES
+        let nonZeroWeight: (UInt32) -> UInt32? = { nodeId in
+          let weight = (snapshot.row(nodeId, .textstyle) as ExactSceneTextStyle?)?.weight ?? 0
+          return weight > 0 ? weight : nil
+        }
+        let authoredWeight =
+          nonZeroWeight(imageId)
+          ?? nonZeroWeight(buttonId)
+          ?? ids.compactMap(nonZeroWeight).first
+      #else
+        let authoredWeight: UInt32? = nil
+      #endif
+      if let size = authoredSize {
+        if let weight = authoredWeight {
+          return UIImage.SymbolConfiguration(
+            pointSize: CGFloat(size), weight: symbolWeight(for: weight))
+        }
+        return UIImage.SymbolConfiguration(pointSize: CGFloat(size))
+      }
+      let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: session.traitCollection)
+      if let weight = authoredWeight {
+        return UIImage.SymbolConfiguration(
+          pointSize: body.pointSize, weight: symbolWeight(for: weight))
+      }
+      return UIImage.SymbolConfiguration(font: body)
+    }
+
+    private func symbolWeight(for css: UInt32) -> UIImage.SymbolWeight {
+      switch css {
+      case ..<150: return .ultraLight
+      case ..<250: return .thin
+      case ..<350: return .light
+      case ..<450: return .regular
+      case ..<550: return .medium
+      case ..<650: return .semibold
+      case ..<750: return .bold
+      case ..<850: return .heavy
+      default: return .black
+      }
+    }
+  #endif
 
   private func buttonConfiguration(for style: UInt32) -> UIButton.Configuration {
     // Ordinals match 1 + index in `kernel/tables/schema.json` `buttonStyles`:
@@ -427,16 +636,16 @@ final class GlassHost {
 
   /// Dynamic `UIColor` that automatically resolves against the view's effective `UITraitCollection`
   /// (including local `color-scheme` overrides applied by `ColourScopes.swift`).
-  private func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
+  private static func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
     if light == dark {
       return unpack(light)
     }
     return UIColor { traits in
-      self.unpack(traits.userInterfaceStyle == .dark ? dark : light)
+      unpack(traits.userInterfaceStyle == .dark ? dark : light)
     }
   }
 
-  private func unpack(_ packed: UInt32) -> UIColor {
+  private static func unpack(_ packed: UInt32) -> UIColor {
     UIColor(
       red: CGFloat((packed >> 24) & 0xFF) / 255.0,
       green: CGFloat((packed >> 16) & 0xFF) / 255.0,
@@ -458,8 +667,9 @@ extension SessionView {
     GlassHost.attached(to: self)?.clipCorners(id, from: layer)
   }
 
-  func retireMaterialView(_ id: UInt32, _ view: UIView) {
-    GlassHost.attached(to: self)?.retire(id, restoringTo: view, on: self, removingNode: true)
+  func retireMaterialView(_ id: UInt32, _ view: UIView, keepingDisplay: Bool = false) {
+    GlassHost.attached(to: self)?.retire(
+      id, restoringTo: view, on: self, removingNode: true, keepingDisplay: keepingDisplay)
   }
 
   func resetRecycledMaterialView(_ id: UInt32, _ view: UIView) {
@@ -470,8 +680,12 @@ extension SessionView {
     guard let button = views[id] as? UIButton else { return }
     let row: ExactSceneMaterial? = snapshot?.row(id, .material)
     if row == nil || row?.button_style == 0 {
-      GlassHost.attached(to: self)?.clearButtonStyle(id, view: button)
+      GlassHost.attached(to: self)?.clearButtonStyle(id, view: button, on: self)
     }
+  }
+
+  func isHiddenMaterialChild(_ id: UInt32) -> Bool {
+    GlassHost.attached(to: self)?.isHiddenButtonImage(id) ?? false
   }
 
   func refreshMaterialAppearance() {

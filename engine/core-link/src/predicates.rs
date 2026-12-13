@@ -138,3 +138,46 @@ pub fn plan_uses_native_views(p: &Plan) -> bool {
     let native_view = exact_kernel_style::generated::NodeType::NativeView as u8;
     p.nodes.iter().any(|n| n.node_type == native_view)
 }
+
+/// Whether `p` declares any active `-exact-scroll-edge-effect` binding (`LLP 1077` D16, `P9` opt-in).
+pub fn plan_uses_scroll_edge(p: &Plan) -> bool {
+    use exact_kernel_style::generated::{ScrollEdgeEffect, StyleId};
+    use exact_plan::BindingKind;
+    let is_active_effect = |text: &str| {
+        ScrollEdgeEffect::from_name(text).is_some_and(|e| e != ScrollEdgeEffect::Automatic)
+    };
+    let is_literal_none = |b: &exact_plan::BindingsRow| {
+        p.code(b.expr)
+            == [
+                exact_plan::Opcode::None as u8,
+                exact_plan::Opcode::Return as u8,
+            ]
+    };
+    p.bindings.iter().any(|b| {
+        if b.kind != BindingKind::Style || b.id != StyleId::ScrollEdgeEffect as u16 {
+            return false;
+        }
+        if is_literal_none(&b) {
+            return false;
+        }
+        if let Some(val) = exact_core_plan::literal_value(p, &b) {
+            return val.as_str().is_some_and(is_active_effect);
+        }
+        let mut active = false;
+        let closed = exact_core_plan::closed_words(p, &b, |w| active |= is_active_effect(w));
+        !closed || active
+    })
+}
+
+/// Whether `p` declares pull-to-refresh (`refresh=` handler or `refreshing=` prop)
+/// on any `<scroll>` (`ScrollView`) or `<list>` (`List`) node (`P9`).
+pub fn plan_uses_refresh(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        exact_core_plan::is_refresh_owner(n.node_type)
+            && (n
+                .handlers
+                .iter()
+                .any(|id| p.handler(id).event == exact_plan::EventKind::Refresh)
+                || exact_core_plan::node_binds_refreshing(p, &n))
+    })
+}
