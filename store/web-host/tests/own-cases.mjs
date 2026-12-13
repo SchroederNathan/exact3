@@ -697,7 +697,10 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
       await filler.call('close');
     } finally { filler.stop(); }
     const leave = async from => {
-      const store = worker('none');
+      // Prepare the unfinished run with just the charged work and 40 explicit
+      // slices. Otherwise a paused page lets the writer finish the merge
+      // before close, leaving the next worker no deletes to discover.
+      const store = worker('debt-idle-waits');
       try {
         await store.call('rest', {ms: 0});
         await open(store, name, 1n, sliced(16384));
