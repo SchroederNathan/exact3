@@ -337,6 +337,7 @@ impl Lowerer<'_> {
         let authored_children = children;
         let children: &[Node] = face.as_deref().unwrap_or(authored_children.as_slice());
         controls::check_nesting(tag, parent_tag, *span)?;
+        controls::check_search_results(tag, parent_tag, expanded)?;
         crate::tables::check(tag, parent_tag, self.in_dl_group, expanded, children, *span)?;
         controls::check_progress(tag, expanded, children)?;
         crate::live_time::check(tag, expanded, *span)?;
@@ -424,6 +425,13 @@ impl Lowerer<'_> {
         let expanded = back.as_deref().unwrap_or(expanded);
         values::check_glass_group(&t, expanded)?;
         let has = |names: &[&str]| expanded.iter().any(|a| names.contains(&a.name.as_str()));
+        if has(&["keyboardgeometrychange"]) && !(first && tag == "main") {
+            return err(
+                "lower-keyboardgeometrychange-root",
+                "`keyboardgeometrychange` belongs to the root `main`".to_string(),
+                *span,
+            );
+        }
         if tag == "scroll" {
             scroll_bounds::check(
                 expanded,
@@ -632,9 +640,7 @@ impl Lowerer<'_> {
                 ));
                 &[][..]
             }
-            // @ref LLP 1069.001 D1, LLP 1069.002 D1 — HTML's `switch`
-            // and `multiple`.
-            [word] if self.control_word(tag, word, control, &mut bindings)? => &[][..],
+            [word] if self.control_word(tag, word, control, expanded, &mut bindings)? => &[][..],
             all => all,
         };
         if let Some(first) = positional.first() {
@@ -1385,6 +1391,8 @@ impl Lowerer<'_> {
                     &self.styles,
                 );
             }
+            let origins = origins.as_deref().expect("site origins");
+            sites.record_bindings(id, self.b.plan(), attrs, &bindings, origins);
             debug_assert_eq!(sites.nodes.len(), id.0 as usize);
             let mut site = sites::node_site(
                 *span,
@@ -1392,7 +1400,7 @@ impl Lowerer<'_> {
                 parent.map(|p| p.0).or(self.site_parent),
                 button,
                 &bindings,
-                origins.as_deref().expect("site origins"),
+                origins,
                 look_sites,
             );
             site.component_def = self.components.active_def;

@@ -199,7 +199,7 @@ class ExactActivity : Activity() {
         )
 
         keptStore = ExactKeptStore(cacheDir)
-        preloadCache = ExactPreloadCache(assets)
+        preloadCache = ExactPreloadCache(assets::open)
 
         // Fire route-independent, guard-safe launch requests from baked `assets/launch.exls`
         // BEFORE `Native.ensureLoaded()` runs `System.loadLibrary` (`LLP 1240.002` D3).
@@ -290,6 +290,7 @@ class ExactActivity : Activity() {
                 sessionHandle = h
                 drainOwner()
             }
+            preloadCache.finishLaunch()
         }
 
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
@@ -1114,6 +1115,7 @@ class ExactActivity : Activity() {
         if (::keptStore.isInitialized) keptStore.markDestroyed()
         canvasView.destroyGestures()
         owner.close {
+            if (::preloadCache.isInitialized) preloadCache.finishLaunch()
             if (::httpCoordinator.isInitialized) httpCoordinator.tracker.clear()
             val h = sessionHandle
             sessionHandle = 0L

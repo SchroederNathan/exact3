@@ -16,6 +16,7 @@ final class SessionView: NSView {
   var hoveredNode: UInt32?
   var currentCursor: NSCursor = .arrow
   var scrollReportsStorage: AnyObject?
+  var recipientHistoryStorage: AnyObject?
   var transportStorage: AnyObject?
   var callsStorage: AnyObject?
   private(set) var retired = false
@@ -29,6 +30,9 @@ final class SessionView: NSView {
   var menuHostStorage: AnyObject?
   var popoverHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
+  let routeRoots = AppRouteRoots()
+  var windowUpdates = AppWindowUpdates()
+  var externalLinks = AppExternalLinks()
   var dragDropHostStorage: AnyObject?
   var workspaceStorage: AnyObject?
   var boxShadowHostStorage: AnyObject?
@@ -41,7 +45,11 @@ final class SessionView: NSView {
   let rootedWindow: Bool
   var keyListenerIds: [UInt32] = []
   var keyListenerSet: Set<UInt32> = []
-  var isWindowKey = false
+  var isWindowKey = false {
+    didSet {
+      if oldValue != isWindowKey { publishWindowFocus(self) }
+    }
+  }
 
   // Runtime work-law counters (`W10`).
   var keyLoopRebuildCount = 0
@@ -93,6 +101,7 @@ final class SessionView: NSView {
 
   func teardownForTermination() {
     cancelAppScrollReports(self)
+    recipientHistoryStorage = nil
     cancelAppClock(self)
     callsStorage = nil
     closeAppTransport(self)
@@ -210,7 +219,7 @@ final class SessionView: NSView {
     // Opening can arm mount timers. Anchor them to the live host clock.
     installAppClock(self, raw)
     attachAppTransport(self, raw)
-    if appHandle == nil {
+    if appHandle == nil || macCoreOffMain {
       let opened = openAppSession(self, raw, startURL)
       if !opened {
         presentRefusal(sessionError())
@@ -219,6 +228,7 @@ final class SessionView: NSView {
     } else {
       _ = exact_session_run(raw)
     }
+    if isWindowKey { publishWindowFocus(self) }
     if isPrimaryWindow {
       startMacControlServerIfRequested(self)
     }
@@ -237,6 +247,7 @@ final class SessionView: NSView {
       presentRefusal(sessionError())
       return
     }
+    if isWindowKey { publishWindowFocus(self) }
     startMacControlServerIfRequested(self)
     take()
   }
@@ -279,7 +290,9 @@ final class SessionView: NSView {
     // scene revision (`Wave 3b Bug #2`, matching iOS `ApplierTake.swift`): a tick whose state
     // update produces no visual delta returns `nil` from `exact_session_take`, and returning
     // before `rearmAppClock` permanently kills repeating `every(...)` timers!
+    guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
+    defer { if macCoreOffMain { pumpAppTransport(self) } }
     rearmAppClock(self)
     // Always drain `postMessage(cmd, "world")`, window intents (`openWindow`/`closeWindow`),
     // and command-only host commands (`setScheme`/`focus`/`blur`) BEFORE checking whether this
@@ -304,8 +317,10 @@ final class SessionView: NSView {
       viewport.applied(self, session, revision)
       acknowledgeAppHostCommands(self, session, &ack)
       drainAppWindowIntents(self)
+      guard !retired else { return }
       rearmAppClock(self)
       // A measured list can publish a larger window once this revision is acknowledged.
+      flushMacButtonSizes(self)
       flushAppViewports(self)
       // Refresh hover/cursor AFTER `exact_session_acknowledge` so hover events never re-enter
       // `take()` while a revision is still in flight under the one-in-flight rule.
@@ -352,12 +367,10 @@ final class SessionView: NSView {
       case 2:
         focusMacNodeById(arg, notifyEngine: true)
       case 3:
-        if let prevId = activeFocusedMacNodeId() {
-          _ = window?.makeFirstResponder(self)
-          deliverMacNodeFocus(prevId, focused: false)
-        } else {
-          _ = window?.makeFirstResponder(self)
-        }
+        let prevId = activeFocusedMacNodeId()
+        let owner = macInputWindow(self)
+        _ = owner?.makeFirstResponder(owner === window ? self : nil)
+        if let prevId { deliverMacNodeFocus(prevId, focused: false) }
       default:
         break
       }
@@ -366,7 +379,7 @@ final class SessionView: NSView {
 
   /// Resolves the currently focused AppKit responder back to a scene node id, if any.
   func activeFocusedMacNodeId() -> UInt32? {
-    guard let responder = window?.firstResponder as? NSView else { return nil }
+    guard let responder = macInputWindow(self)?.firstResponder as? NSView else { return nil }
     var cur: NSView? = responder
     while let v = cur {
       if let fid = macFieldNodeId(v) { return fid }
@@ -385,7 +398,13 @@ final class SessionView: NSView {
       let v = views[nodeId]
     else { return }
     let responderView = macTabKeyView(v.superview) ?? macFocusTargetView(v)
-    let ok = window?.makeFirstResponder(responderView) ?? false
+    guard !responderView.isHiddenOrHasHiddenAncestor,
+      let owner = responderView.window, owner === macInputWindow(self)
+    else { return }
+    if owner !== window && owner.initialFirstResponder == nil {
+      owner.initialFirstResponder = responderView
+    }
+    let ok = owner.makeFirstResponder(responderView)
     if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
       deliverMacNodeFocus(nodeId, focused: true)
     }
@@ -806,11 +825,7 @@ final class SessionView: NSView {
         "max_ms": sorted.last ?? 0.0,
         "glyph_views": views.values.filter { isMacGlyphTextView($0) }.count,
         "scroll_views": views.values.filter { isMacScrollView($0) }.count,
-        "field_views": views.values.filter {
-          matchesMacFieldView($0, multiline: false, secure: false)
-            || matchesMacFieldView($0, multiline: false, secure: true)
-            || matchesMacFieldView($0, multiline: true, secure: false)
-        }.count,
+        "field_views": views.values.filter { macFieldNodeId($0) != nil }.count,
         "image_views": views.values.filter { isMacImageView($0) }.count,
         "vector_views": views.values.filter { isMacVectorView($0) }.count,
       ])
