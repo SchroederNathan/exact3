@@ -19,8 +19,8 @@ mod development;
 mod fonts;
 mod grid;
 mod native;
-use native::{NativeHost, NativeTarget};
 pub use native::{emit_appkit, emit_native, emit_native_with_colours, emit_uikit};
+use native::{NativeHost, NativeTarget};
 mod predicates;
 mod style;
 pub mod tier2;
@@ -33,8 +33,8 @@ pub use fonts::{
 pub use predicates::{
     plan_uses_color_scheme, plan_uses_dialogs, plan_uses_field_commands, plan_uses_host_commands,
     plan_uses_material, plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs,
-    plan_uses_set_scheme, plan_uses_video, plan_uses_window_commands,
-    plan_uses_refresh, plan_uses_scroll_edge,
+    plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_video,
+    plan_uses_window_commands,
 };
 pub use style::paint_values::{
     plan_uses_animations, plan_uses_box_shadow, plan_uses_press_feedback, plan_uses_translate,
@@ -1085,6 +1085,7 @@ fn style_entries(
                         (F::TranslatePercent, V::Pair(p)) => format!("translate_percent({p:?})"),
                         (F::TranslateZ, V::Points(n)) => format!("translate_z({n})"),
                         (F::Scale, V::Points(n)) => format!("scale({n})"),
+                        (F::Transition, V::Fit(i)) => format!("skip_transition({})", i != 0),
                         (F::TransformOrigin, V::Origin(pair, axes)) => {
                             format!("transform_origin({pair:?}, {axes})")
                         }

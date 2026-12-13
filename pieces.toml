@@ -675,6 +675,7 @@ grow = [
   [59, "Apply scale pivot offsets on the scale clock and verify resizing and conflicts (LLP 1172.012 E1)."],
   [181, "Share scroll arbitration with one UIKit layout pan recognizer and check movement, cancellation and target selection (LLP 1215.003 D1)."],
   [21, "Keep the original touch position through UIKit recognition and test the first increment (LLP 1215.003 D1)."],
+  [24, "Check gated UIKit transitions in product emission and reject unsupported lists (LLP 1172.012 E1)."],
 ]
 
 [[piece]]
@@ -1019,6 +1020,7 @@ grow = [
   [47, "Cover the live AppKit clip while measuring rows and distinguish a settled end jump (LLP 1172.002 E7)."],
   [245, "Resolve scale pivots against the mounted box, share gesture detection and test native transforms (LLP 1172.012 E1)."],
   [126, "Select the scroll policy for layout pans and test bounded incremental input and release ownership (LLP 1215.003 D1)."],
+  [122, "Keep independent timing gates on mounted rows and verify the drag and release values (LLP 1172.012 E1, E4)."],
 ]
 
 [[piece]]

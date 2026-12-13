@@ -215,8 +215,8 @@ impl Links {
         uikit: bool,
     ) -> impl Fn(&str) -> Option<Lower> {
         move |key| {
-            support::lookup(key)
-                .or_else(|| (uikit && matches!(key, "style.layout_transition" | "handlers.event.pan")).then_some(Lower::Metadata))
+            support::lookup_for(key, uikit)
+                .or_else(|| (uikit && key == "handlers.event.pan").then_some(Lower::Metadata))
                 .filter(|rule| {
                     appkit || (!matches!(rule, Lower::Style(p) if p.scroll_spacing())
                         && !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
