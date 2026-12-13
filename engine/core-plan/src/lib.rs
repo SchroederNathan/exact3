@@ -1283,6 +1283,10 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
             BoxStyle::inspect(kind, direct_child, declarations, |key| mapped(key, 1));
         for id in n.bindings.iter() {
             let b = p.binding(id);
+            #[cfg(not(exact_core_no_std))]
+            if presentation::reject_origin(p, &n, &b, appkit) {
+                mapped("value.style.transform_origin".into(), 1);
+            }
             // A container declaration needs inherited invalidation on all its symbol descendants.
             if name != Some("Image")
                 && b.kind == BindingKind::Style

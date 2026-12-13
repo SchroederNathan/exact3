@@ -344,6 +344,7 @@ grow = [
   [117, "Check compiled gesture keys and reorder plans before selecting a prebuilt host (LLP 1242 D4)."],
   [22, "Check grouped defaults against the native paragraph and column settings (LLP 1258.003 D4)."],
   [35, "Bake SVG-only Forma icons into the optional UIKit vector catalogue (LLP 1177.019)."],
+  [-89, "Share gesture detection with native scale origin admission (LLP 1172.012 E1)."],
 ]
 
 [[piece]]
@@ -670,6 +671,7 @@ grow = [
   [16, "Present authored alerts and announce grouped error text at the requested priority (LLP 1209.005)."],
   [58, "Preserve the position of exit snapshots during UIKit scene and navigation layout and check the live stacking order (LLP 1172.012 E4)."],
   [77, "Commit scale and translation with their animations and check the first frame in the UIKit appearance probe (LLP 1172.012 E1)."],
+  [59, "Apply scale pivot offsets on the scale clock and verify resizing and conflicts (LLP 1172.012 E1)."],
 ]
 
 [[piece]]
@@ -1012,6 +1014,7 @@ grow = [
   [18, "Add borrowed Routes::back_top_visit, CoreEngine::back_top_visit/back_top_is_guarded/has_pending_dialog_show, out-of-band Android post_back_fenced/fence_last_queued_for_dialog dispatch fencing, and centralized apply_window_commit dialog collection (LLP 1212.003 D3)."],
   [25, "Carry four independent transition timings and select the first tab only for eligible system Back requests (LLP 1215.003, LLP 1212.003)."],
   [47, "Cover the live AppKit clip while measuring rows and distinguish a settled end jump (LLP 1172.002 E7)."],
+  [245, "Resolve scale pivots against the mounted box, share gesture detection and test native transforms (LLP 1172.012 E1)."],
 ]
 
 [[piece]]
