@@ -102,7 +102,19 @@ export function assertNothingDescriptive(names, wasm) {
 }
 export function assertNoNames(wasm, names, held) {
   const found = [...new Set(Object.values(names))].filter(name => name.length >= 4 && wasm.includes(Buffer.from(name))).sort();
-  assert.deepEqual(found, held, `delivery wasm holds names the sidecar owns: ${found.join(', ')}, against the list ${held.join(', ')}; fix: reach a name through data::shown, or remove one gone from the page's namesHeld`);
+  const extra = found.find((name, i) => name !== held[i] && !held.includes(name));
+  let message = `delivery wasm names ${found.join(', ')} checked against the list ${held.join(', ')}. fix: remove stale entries from namesHeld and keep it sorted`;
+  if (extra) {
+    const at = wasm.indexOf(extra), end = at + Buffer.byteLength(extra);
+    const boundary = /[\p{C}\p{Zl}\p{Zp}\uFFFD]/u;
+    const left = wasm.toString('utf8', Math.max(0, at - 32), at).split(boundary).at(-1);
+    const right = wasm.toString('utf8', end, end + 32).split(boundary)[0];
+    const match = `${JSON.stringify(extra)} at byte ${at}`;
+    message = left || right
+      ? `delivery wasm matched ${match} near ${JSON.stringify(left + extra + right)}. This can be a substring of game text. fix: reword a matching label or use data::shown for a diagnostic name`
+      : `delivery wasm holds names the sidecar owns: ${match}. fix: use data::shown for a type name`;
+  }
+  assert.deepEqual(found, held, message);
 }
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::', HEARD_SET = /^<exact_game_audio::sound::heard::Heard>::set\b/;
 const hasPost = sidecar => Object.values(sidecar).some(name => name.startsWith(POST_LISTS));
@@ -129,13 +141,18 @@ export function assertHeard(game, names, exports) {
   assert(!registered || exports.includes('sound_new'), `${game} registers sound (exact_game_audio::list()) and its wasm exports no sound hook, so it would play nothing; fix: add exact_game_web_sound::export!(<the game's sounds>); beside exact_game_web::export!`);
   return registered;
 }
-export function assertKindCeilings(kinds, allow = {}) {
+export function assertKindCeilings(kinds, allow = {}, wasm) {
   const orderedLimit = allow.ordered ?? 12_000, ordered = kinds['ordered map']?.bytes ?? 0;
   assert(ordered <= orderedLimit, `ordered map function bodies are ${ordered} bytes; the ceiling is ${orderedLimit}`);
   const sortLimit = allow.sort ?? 9_000, sorts = kinds['slice sort']?.bytes ?? 0;
   assert(sorts <= sortLimit, `slice sort function bodies are ${sorts} bytes; the ceiling is ${sortLimit}`);
   const floatLimit = allow.float ?? 0, floats = kinds['float formatting']?.bytes ?? 0;
-  assert(floats <= floatLimit, `float formatting function bodies are ${floats} bytes; the ceiling is ${floatLimit}`);
+  if (floats <= floatLimit) return;
+  const panic = 'min > max, or either was NaN';
+  const hint = wasm?.includes(Buffer.from(panic))
+    ? `Found Rust clamp panic text "${panic}". fix: check f32::clamp or f64::clamp with runtime bounds. Use assert!(min <= max, "invalid bounds") and compare the value to each bound as in game/web/README.md`
+    : 'fix: check format!, assert!, assert_eq! and panic! for float arguments. Use static messages in release Wasm or format the values on the host';
+  assert.fail(`float formatting function bodies are ${floats} bytes; the ceiling is ${floatLimit}. ${hint}`);
 }
 export const refusalSources = game => [
   ['game/data/src/refusal.rs', 8], ['game/session/src/refusal.rs', 77], ['game/2d/src/refusal.rs', 38],
@@ -172,18 +189,19 @@ export function withoutAssets(source) {
   assert(!/(?<!`)\bASSETS\b(?!`)/.test(out), 'an engine ASSETS gate has no deletable form; fix: write it as a guarded statement, value or object');
   return out;
 }
+const disabledFlag = flag => function value(node) {
+  if (node?.type === 'Identifier' && node.name === flag) return false;
+  if (node?.type === 'UnaryExpression' && node.operator === '!' && value(node.argument) !== undefined) return !value(node.argument);
+  if (node?.type === 'LogicalExpression') {
+    const a = value(node.left), b = value(node.right);
+    if (node.operator === '&&' && (a === false || b === false)) return false;
+    if (node.operator === '||' && (a === true || b === true)) return true;
+  }
+};
 /** Deletes engine-only embed branches before any authored text is inserted. */
 export function withoutEmbed(source) {
   const edits = [];
-  const value = node => {
-    if (node?.type === 'Identifier' && node.name === 'EMBED') return false;
-    if (node?.type === 'UnaryExpression' && node.operator === '!' && value(node.argument) !== undefined) return !value(node.argument);
-    if (node?.type === 'LogicalExpression') {
-      const a = value(node.left), b = value(node.right);
-      if (node.operator === '&&' && (a === false || b === false)) return false;
-      if (node.operator === '||' && (a === true || b === true)) return true;
-    }
-  };
+  const value = disabledFlag('EMBED');
   const walk = node => {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'IfStatement' && value(node.test) === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
@@ -199,33 +217,19 @@ export function withoutEmbed(source) {
 function withoutFlag(source, flag, tag) {
   source = source.replace(new RegExp(`/\\* ${tag} \\*/[\\s\\S]*?/\\* ${tag}_END \\*/\\s*`, 'g'), '');
   const edits = [];
-  const value = node => {
-    if (node?.type === 'Identifier' && node.name === flag) return false;
-    if (node?.type === 'UnaryExpression' && node.operator === '!' && value(node.argument) !== undefined) return !value(node.argument);
-    if (node?.type === 'LogicalExpression') {
-      const a = value(node.left), b = value(node.right);
-      if (node.operator === '&&' && (a === false || b === false)) return false;
-      if (node.operator === '||' && (a === true || b === true)) return true;
-    }
-  };
+  const value = disabledFlag(flag);
   const walk = node => {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) { edits.push([node.start, node.end, `export const ${flag} = false;`]); return; }
-    if (node.type === 'IfStatement') {
+    if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
       const v = value(node.test);
       if (v === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-      if (v === true) { edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]); return; }
-    }
-    if (node.type === 'ConditionalExpression') {
-      const v = value(node.test);
-      if (v === false) { edits.push([node.start, node.end, source.slice(node.alternate.start, node.alternate.end)]); return; }
       if (v === true) { edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]); return; }
     }
     if (node.type === 'LogicalExpression') {
       const a = value(node.left), b = value(node.right);
       if (node.operator === '&&' && (a === false || b === false)) { edits.push([node.start, node.end, 'false']); return; }
-      if (node.operator === '&&' && a === true) { edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]); return; }
-      if (node.operator === '||' && a === false) { edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]); return; }
+      if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) { edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]); return; }
       if (node.operator === '||' && b === false) { edits.push([node.start, node.end, source.slice(node.left.start, node.left.end)]); return; }
     }
     for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(walk); else if (child && typeof child === 'object') walk(child);
@@ -352,18 +356,31 @@ async function checkOutput(root, written, commands) {
   for (const [name, directory] of entries.toSorted((a, b) => Number(a[1]) - Number(b[1]))) assert(directory ? [...written].some(file => file.startsWith(name + sep)) : written.has(name), `${name} was not written by this build; fix: remove it from the delivery directory`);
   for (const [name, directory] of entries) if (!directory) assertNoSubscriber(name, await readFile(join(root, name)), commands);
 }
-export function assertDeliveryPreserved(hostCode, workerCode, messages, hostExports, workerExports) {
+export function assertDeliveryPreserved(hostCode, workerCode, messages, hostExports, workerExports, { devices, bridge } = {}) {
   const exportsOf = code => new Set([...[...code.matchAll(/export\s*\{([^}]+)\}/g)].flatMap(m => m[1].split(',').map(s => s.trim().split(/\s+as\s+/).at(-1))), ...[...code.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class)\s+(\w+)/g)].map(m => m[1])]);
-  for (const [file, code] of [['host.mjs', hostCode], ['worker.mjs', workerCode]]) assertNoSubscriber(file, code);
-  for (const [file, code, names] of [['host.mjs', hostCode, hostExports], ['worker.mjs', workerCode, workerExports]]) {
-    const got = exportsOf(code), miss = names.filter(n => !got.has(n));
-    assert.deepEqual(miss, [], `${file} lost exports after minification: ${miss.join(', ')}`);
-  }
   const strip = code => { const out = code.replace(/\{start:\{[^}]+\}(?:,[a-zA-Z_$]\w*:\{[^}]*\})+\}/, '{}'); assert(out !== code, 'protocol table not found in bundle'); return out; };
   const use = (code, k) => new RegExp(`(?<!\\.)\\.${k}\\b|[{,]\\s*${k}\\s*:|(?<!\\$)\\{\\s*${k}\\s*\\}`).test(code);
-  const fields = [...new Set(Object.values(messages).flatMap(m => Object.keys(m)))], names = Object.keys(messages);
-  for (const [file, body, need] of [['host.mjs', strip(hostCode), names.filter(n => n !== 'reply')], ['worker.mjs', strip(workerCode), names]]) {
-    const miss = [...need.filter(m => !new RegExp(`['"\`]${m}['"\`]`).test(body)), ...fields.filter(f => !use(body, f))];
+  for (const [file, code, names] of [['host.mjs', hostCode, hostExports], ['worker.mjs', workerCode, workerExports]]) {
+    assertNoSubscriber(file, code);
+    const got = exportsOf(code), lost = names.filter(n => !got.has(n));
+    assert.deepEqual(lost, [], `${file} lost exports after minification: ${lost.join(', ')}`);
+    const host = file === 'host.mjs', body = strip(code);
+    // Device bindings replace the page's input requests. A bridge still sends typed messages through input.
+    const rows = Object.keys(messages).filter(m => !(host && devices && !bridge && m === 'input'));
+    const fields = [...new Set(rows.flatMap(m => Object.keys(messages[m])))];
+    const used = m => new RegExp(`['"\`]${m}['"\`]`).test(body);
+    const miss = [...rows.filter(m => !(host && m === 'reply') && !used(m)), ...fields.filter(f => !use(body, f))];
+    // Physical events, bridge actions and typed sends can share a message name. Check each call separately.
+    const physical = devices ? /\(['"`]device['"`],\{event:(?:[\w$]+|\{\.\.\.[\w$]+,world:[\w$]+\}),at:Number\.isFinite/ : /\(['"`]input['"`],\{kind:[\w$]+,at:/;
+    if (host && !physical.test(body)) miss.push(devices ? 'device.event/at' : 'input.kind/at');
+    const action = devices ? /\(['"`]device['"`],\{event:\{(?:world:[\w$]+,)?name:['"`]Action['"`][^}]*\},at:/ : /\(['"`]input['"`],\{kind:\{name:[\w$]+\?['"`]Pressed['"`][^}]*\},at:/;
+    if (host && bridge && !action.test(body)) miss.push(devices ? 'action device.event/at' : 'action input.kind/at');
+    if (host && bridge && !/\(['"`]input['"`],\{kind:\{name:['"`]Message['"`][^}]*\}\},at:/.test(body)) miss.push('send input.kind/at');
+    const dispatch = m => body.split(new RegExp(`\\bcase\\s*['"\`]${m}['"\`]:`))[1]?.split(/\bcase\b/)[0] ?? '';
+    if (!host && !/\.at\b.*?\bkind:[\w$]+\.kind\b/s.test(dispatch('input'))) miss.push('input.kind/at');
+    if (!host && devices && !/\.event\b.*?\.at\b/s.test(dispatch('device'))) miss.push('device.event/at');
+    const pointer = host ? /['"`]pointerWanted['"`][^;]*?\.value,[\w$]+\.world\b/ : /['"`]pointerWanted['"`],\{value:[\w$]+,world:/;
+    if (messages.pointerWanted && !pointer.test(body)) miss.push('pointerWanted.value/world');
     assert.deepEqual(miss, [], `${file} lost message names or fields after minification: ${miss.join(', ')}`);
   }
 }
@@ -446,7 +463,7 @@ export function assertNoDevelopmentLooks(bytes) {
 export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = false, mixer = false }) {
   const accounting = inspectWasm(bytes), { names, kinds } = functionsOf(accounting), links = ledger(bytes, accounting, names);
   assertNoOrderedMap(links.functions);
-  assertKindCeilings(kinds, mixer ? {} : game.allowances?.[kind]);
+  assertKindCeilings(kinds, mixer ? {} : game.allowances?.[kind], bytes);
   assertNothingDescriptive(names, bytes);
   assertNoDevelopmentLooks(bytes);
   if (!game.devices || mixer) assertNoDeviceRules(game.name, names);
@@ -538,24 +555,7 @@ async function buildPage(argv, game, place) {
   const publicationRust = await Promise.all(['core/src/publish.rs', 'session/src/publications.rs', 'web/src/bridge.rs'].map(async path => (await readFile(`game/${path}`, 'utf8')).split(/\n#\[cfg\((?:test|all\(test, debug_assertions\))\)\]\nmod /)[0].split('\n').length));
   assert(publicationRust.reduce((a, b) => a + b, 0) <= 711, 'publication production Rust ceiling: 590 + 90 lines, and 31 for names in a sorted list so a page links no hash table');
   const jsLines = shippedJsLines + buildJsLines;
-  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11; a page's record kept with its save, 1; a tier allowance, 1; the bake's refusal naming what makes a page's assets, 1; the page host's lifecycle rules (close, stop, loss, suspension and refusals), 6 script lines; one refused save kept for reset, 1 script line; every byte row's numeric tier allowance and the Bun pin, 8 build lines; a refused save kept in the store's own place, never over an earlier one, and held in place when it cannot be, 28 script lines; attended wall time and captured save metadata, 27 script lines; a wake retained through recovery, 14 script lines; one usable turn admits every owed absence, 9 script lines; the away topic shape checked before delivery, 1 build line; the Bun pin's guard in a module of its own, which every door imports, and a tier's limit with the record's slack, -1 build line; the named module kept beside the build for the delivery-symbol check, 1 build line.
-  // Directory-bound claims add 10 build lines: 7 for the pure protected-path rule, 2 for canonical paths and .git inspection, 1 for this explanation.
-  // Atomic first publication adds 4 build lines: 1 for a lone regular temporary file, 2 for rename and write tracking, 1 for this explanation.
-  // Development command admission and erased-declaration scans add 16 build lines.
-  // The shared artifact scanner adds 3 build lines and has its own 20-line ceiling.
-  // The maker runs with this Bun when the baker would find no inputs. The asset walk and the baker’s refusal report add 14 build lines.
-  // The store's refusals of a hold through a fallback add 3 build lines: a marker for each piece of each of its rows, its note, and this explanation.
-  // A game's own directory as the place a build reads and writes (LLP 1183.009 O4) adds 2 build lines: its import and this explanation; the place is game/dev/place.mjs. The proof's hooks, which `export!` expands in the proof's build alone (O1), add 29 Rust lines, 14 of them past the ceiling: a macro for each build with its statement, the scenario crate's name there, and the call, each after everything a delivery links so that no line a delivery names moves. The refusal of the proof's exports where a module's exports are first read adds 1 build line.
-  // A page played by its game's own bindings adds Rust 118 (the shell's device half), 49 shipped script lines (its seams and their module) and 3 build lines (its exports' check and this explanation).
-  // Its controls' actions held by the device rules and its rebinding's refusals with their fix add Rust 13; its pointer's buttons read from each event, one pointer admitted at a time, key ups owed and kept for a page's controls, and its key target kept from the worker add 24 shipped script lines; this explanation is 1 build line.
-  // A page with no device rules gives up each device seam's whole line, so its scripts are byte for byte what they were without the seams: 2 shipped script lines; this explanation is 1 build line.
-  // Pointer capture, relative travel, wheel steps and device resume records add 76 Rust lines and 68 seam lines, including release of a grant delivered after close.
-  // Scaled page rebindings and wheel-specific exports add 20 Rust lines. Capture cleanup and notifications add 20 seam lines, and export selection adds 2 build lines.
-  // Reapplying physical controls in the worker and following a released mouse outside the canvas use 30 seam lines.
-  // A page whose game links no `Heard::set` (the one function that makes a sound heard through a filter or by a distance model, registered or decoded) loads `mixer_plain`, which links no filter and no distance model: 2 build lines, the choice and the check of what it links, and this explanation.
-  // Eager worker wasm compilation, fallback adapter reuse, non-blocking steady-state frame drain, vsync timestamp pacing, and pagehide worker termination add 17 shipped lines and 2 build comment lines.
-  // Cross-thread event.timeStamp capture, clock-origin rebasing, and exact_game_host::place live-input clamping (LLP 1221.000 D3.2) add 122 Rust lines over the spare ceiling, 3 shipped JS lines, and 2 build comment lines.
-  // One contact at a time on a keys page and capture asked only by a mouse's click add 2 host lines (above), 6 shipped JS lines and this build line.
+  // README.md lists the source allowances for delivery, recovery and device input.
   // Opt-in GAMEPAD polling (LLP 1226.002 D4) and dev-only save-first reload bridge (LLP 1229; 0 B in deliveries) add 272 Rust lines, 72 shipped JS lines, and 2 build lines.
   // WebGPU feature negotiation, WASM capability threading, and opt-in EXACT_GPU_TIMESTAMPS deletion gate (LLP 1232.001 D3, D4) add 9 Rust lines, 2 shipped JS lines, and 39 build lines.
   // Opt-in EXACT_GPU_COMPUTE detection and feature-absent equality gate (LLP 1232.002 D5; 0 B on non-compute deliveries) add 28 build lines.
@@ -755,7 +755,7 @@ async function buildPage(argv, game, place) {
     await writeFile(`${dist}/index.html`, prodHtml);
     for (const bundle of scripts) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); if (files.includes(c.file)) assert.equal(await readFile(`${dist}/${c.file}`, 'utf8'), c.code, `${c.file} differs between entry bundles`); else { await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } } }
     assertWorkerWasmUrl(workerB.main.code, false);
-    if (!unpreserved) assertDeliveryPreserved(hostB.chunks.map(c => c.code).join('\n'), workerB.chunks.map(c => c.code).join('\n'), messages, hostExports, ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed']);
+    if (!unpreserved) assertDeliveryPreserved(hostB.chunks.map(c => c.code).join('\n'), workerB.chunks.map(c => c.code).join('\n'), messages, hostExports, ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed'], { devices: game.devices, bridge });
     for (const [kind, absent, optional] of [['sound', !heard, soundFiles], ['assets', !game.assets, ['assets.mjs']], ['embed', !game.embed, ['embed.mjs', 'plain.mjs']], ['osText', !game.osText, ['os-text.mjs']], ['timestamps', !timestamps, []], ['compute', !compute, []]]) if (absent && !unpreserved) for (const [entry, shipped] of [[game.embed ? ['./host.mjs', './embed.mjs'] : './host.mjs', hostB], ['./worker.mjs', workerB]]) {
       const sources = { ...prodSources }; for (const [name, [gatedText, bareText]] of Object.entries(bare[kind])) { assert(sources[name].includes(gatedText)); sources[name] = sources[name].replace(gatedText, () => bareText); }
       for (const name of optional) delete sources[`./${name}`];
@@ -777,7 +777,7 @@ async function buildPage(argv, game, place) {
     if (!development) assertNoRefusalSentences(mixerWasm);
     await writeFile(`${dist}/mixer.wasm`, mixerWasm); files.push('mixer.wasm');
     const counted = inspectWasm(mixerNamed), { names: demangled, kinds: mixerKinds } = functionsOf(counted);
-    if (!development) assertKindCeilings(mixerKinds);
+    if (!development) assertKindCeilings(mixerKinds, {}, mixerWasm);
     mixer = { module: plain ? 'mixer_plain' : 'mixer', functionBodies: mixerKinds, functions: counted.functions.map((f, i) => ({ name: demangled[i], bytes: f.bytes })).sort((a, b) => b.bytes - a.bytes).slice(0, 20) };
   }
   if (argv.includes('--seed-home-path')) await writeFile(`${dist}/fixture.wasm`, Buffer.concat([wasm, Buffer.from(homedir())]));
@@ -789,7 +789,7 @@ async function buildPage(argv, game, place) {
   const onRefusal = { file: 'refusals.json', ...sizes(await readFile(`${dist}/refusals.json`)) };
   const bytes = await Promise.all(files.map(async file => ({ file, ...sizes(await readFile(`${dist}/${file}`)) }))), total = summed(bytes);
   const accounting = inspectWasm(named), { names, kinds } = functionsOf(accounting);
-  if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind]);
+  if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind], wasm);
   const recordKind = recordKindFor(game, toolchain.kind);
   const ledgerKind = !game.own && toolchain.kind && (game.record?.[toolchain.kind] ?? `${game.name}-${toolchain.kind}`), wasmLedger = ledger(named, accounting, names);
   const recordCommand = place.command ?? `bun game/web/build.mjs --game ${game.own ? JSON.stringify(game.dir) : game.name}${argv.includes('--store') ? ' --check --store' : ''}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`;
