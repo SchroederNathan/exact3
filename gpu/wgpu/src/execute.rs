@@ -128,8 +128,7 @@ pub(crate) fn diagnostic(
         (_, Some((line, column))) => format!("module {index}:{line}:{column}"),
         _ => format!("module {index}"),
     };
-    // Native inspection displays the last stderr line. Keep the compiler's
-    // summary and the authored location together, independent of its excerpt.
+    // Native inspection displays only the last stderr line.
     let message = error.message.trim();
     let message = message
         .strip_prefix("Shader '' parsing ")
@@ -140,6 +139,25 @@ pub(crate) fn diagnostic(
     for note in lines.filter_map(|line| line.trim_start().strip_prefix("= ")) {
         reason.push_str(": ");
         reason.push_str(note);
+    }
+    if let Some((line, column)) = location
+        && let Some(row) = source.lines().nth(line - 1)
+        && !row.trim().is_empty()
+    {
+        // Keep the error in view even when a shader generator emits one long line.
+        const WIDTH: usize = 160;
+        let start = (column - 1)
+            .saturating_sub(WIDTH / 2)
+            .min(row.chars().count().saturating_sub(WIDTH));
+        let mut chars = row.chars().skip(start);
+        reason.push_str(" | ");
+        if start > 0 {
+            reason.push('…');
+        }
+        reason.extend(chars.by_ref().take(WIDTH).flat_map(char::escape_debug));
+        if chars.next().is_some() {
+            reason.push('…');
+        }
     }
     reason.push_str("; fix: correct the WGSL source");
     Some(reason)

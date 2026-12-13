@@ -198,12 +198,41 @@ fn seeded_shader_messages_keep_errors_without_inventing_coordinates() {
     ] {
         let reason = explain(vec![warning.clone(), message(Error, "bad type", location)]).unwrap();
         assert!(reason.contains("rain: bad type"), "{reason}");
+        assert!(!reason.contains('é'), "{reason}");
     }
     let generated = explain(vec![message(Error, "bad prelude", Some(at))]).unwrap();
     assert!(
         generated.contains("module 4:1:1: bad prelude"),
         "{generated}"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shader_excerpt_keeps_the_error_on_a_long_unicode_line() {
+    let prefix = "水".repeat(200);
+    let source = format!(
+        "generated\r\n{prefix}let cast = true;\t// \x1b{}\r\nnext",
+        "z".repeat(200)
+    );
+    let info = wgpu::CompilationInfo {
+        messages: vec![wgpu::CompilationMessage {
+            message_type: wgpu::CompilationMessageType::Error,
+            message: "reserved name".into(),
+            location: Some(wgpu::SourceLocation {
+                offset: source.find("cast").unwrap() as u32,
+                length: 4,
+                line_number: 2,
+                line_position: prefix.len() as u32 + 5,
+            }),
+        }],
+    };
+    let reason = execute::diagnostic(3, &source, info, &|_| Some(("ink", 1))).unwrap();
+    assert!(reason.contains("ink:1:205: reserved name"), "{reason}");
+    assert!(reason.contains(r"let cast = true;\t// \u{1b}"), "{reason}");
+    assert_eq!(reason.matches('…').count(), 2);
+    assert!(!reason.contains(['\n', '\r', '\x1b']));
+    assert!(!reason.contains("generated") && !reason.contains("next"));
 }
 
 #[test]
