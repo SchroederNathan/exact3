@@ -57,29 +57,24 @@ pub(crate) fn fixed_style<'p>(p: &'p Plan, row: &exact_plan::ThemeRow) -> Option
         return None;
     }
     let value = p.str(row.value).trim();
-    match row.kind {
-        1 => {
-            let num = value
-                .strip_suffix("px")
-                .or_else(|| value.strip_suffix("rem"))
-                .or_else(|| value.strip_suffix("em"))
-                .or_else(|| value.strip_suffix('%'))
-                .unwrap_or(value);
-            num.parse::<f32>()
-                .ok()
-                .filter(|n| n.is_finite())
-                .map(|_| value)
-        }
-        2 => value
-            .parse::<f32>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .map(|_| value),
+    let number = match row.kind {
+        1 => value
+            .strip_suffix("px")
+            .or_else(|| value.strip_suffix("rem"))
+            .or_else(|| value.strip_suffix("em"))
+            .or_else(|| value.strip_suffix('%'))
+            .unwrap_or(value),
+        2 => value,
         // The style link parses the layers and light/dark inks at build time.
         // The product needs the same choice key as the inline declaration.
-        3 if !value.is_empty() => Some(value),
-        _ => None,
-    }
+        3 if !value.is_empty() => return Some(value),
+        _ => return None,
+    };
+    number
+        .parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .map(|_| value)
 }
 
 /// A fixed colour, length, number or box shadow.
