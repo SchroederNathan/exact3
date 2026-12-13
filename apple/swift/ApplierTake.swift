@@ -71,10 +71,10 @@ extension SessionView {
     #else
       let taken = exact_session_take(session)
     #endif
-    drainHapticCommands(self)
     #if FIELD
       let queuedEdits = fieldEditsQueued(session)
     #endif
+    drainHapticCommands(self)
     guard let raw = taken else {
       let error = sessionError()
       if !error.isEmpty { refuse(error) }
