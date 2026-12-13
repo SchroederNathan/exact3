@@ -2,7 +2,18 @@ import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { publication } from '../plain.mjs';
-import { bridgePublication, embedSource } from '../build.mjs';
+import { bridgePublication, bridgeSchema, embedSource } from '../build.mjs';
+
+test('the delivery manifest carries each topic in its declared direction with its wire bounds', () => {
+  const delta = { record: [['file', { str: 128 }], ['values', { seq: 'I16', max: 8 }]] };
+  const schema = bridgeSchema({ publications: { score: 'U32' }, messagesIn: { table: delta, zoom: 'F32' }, messagesOut: { edited: delta } });
+  assert.deepEqual(JSON.parse(JSON.stringify(schema)), {
+    publications: { score: bridgePublication('U32') },
+    messagesIn: { table: delta, zoom: 'F32' },
+    messagesOut: { edited: delta },
+  });
+  assert.deepEqual(bridgeSchema({}), { publications: {}, messagesIn: {}, messagesOut: {} });
+});
 
 test('embed commands must name a text input in the compiled game schema', () => {
   const messagesIn = { 'plant-life.say': { str: 4096 }, 'plant-life.away': 'U64', '$&': 'Str' };
