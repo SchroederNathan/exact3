@@ -115,6 +115,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
+- **Named grid lines.** Track lists retain line names and `repeat()` in the
+  browser reading. For placement, the grid solver numbers lines before
+  `auto-fit` collapses empty tracks. Adjacent copies share an edge and each
+  case-sensitive name counts once on that edge. A named automatic repeat
+  requires a size known before child placement, either a pixel size or an
+  automatic block size with a pixel limit. The grid must have a block,
+  flow-root or inline-block parent. Positioned grids outside the flow, aspect
+  ratios and unresolved box constraints are refused.
+  [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
 - **Scripts.** The pinned `testharness.js`, `testharnessreport.js`, and
   `check-layout-th.js` must load in that order before a check. A literal checker
   sequence can run at the end of the body, from the body's load event, or inside a
