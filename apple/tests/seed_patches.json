@@ -1783,8 +1783,8 @@
       "file": "ImageView.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    if contentMode != mode { contentMode = mode }\n    let clip = fit == 3 || fit == 4 || hasCornerClip\n    if clipsToBounds != clip { clipsToBounds = clip }\n",
-      "replace": "    if contentMode != mode { contentMode = mode }\n    let clip = chosen == 3 || chosen == 4 || hasCornerClip\n    if clipsToBounds != clip { clipsToBounds = clip }\n"
+      "find": "    if let backdrop, backdrop.1.contentMode != mode { backdrop.1.contentMode = mode }\n    let clip = ((fit == 3 || fit == 4) && backdrop == nil) || hasCornerClip\n    if clipsToBounds != clip { clipsToBounds = clip }\n",
+      "replace": "    if let backdrop, backdrop.1.contentMode != mode { backdrop.1.contentMode = mode }\n    let clip = ((chosen == 3 || chosen == 4) && backdrop == nil) || hasCornerClip\n    if clipsToBounds != clip { clipsToBounds = clip }\n"
     },
     {
       "file": "ImageView.swift",
@@ -2019,8 +2019,8 @@
         "measure-caltrain-home-hidden-bar"
       ],
       "infrastructure": false,
-      "find": "          #endif\n          let chrome = cover ? 0 : nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom\n          frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))\n",
-      "replace": "          #endif\n          let chrome =\n            cover && !seeded(\"measure-caltrain-home-hidden-bar\")\n            ? 0 : nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom\n          frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))\n"
+      "find": "          let chrome =\n            cover || usesOwnerViewport(self)\n            ? 0 : nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom\n          frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))\n",
+      "replace": "          let chrome =\n            (cover || usesOwnerViewport(self)) && !seeded(\"measure-caltrain-home-hidden-bar\")\n            ? 0 : nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom\n          frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))\n"
     },
     {
       "file": "Navigation.swift",
