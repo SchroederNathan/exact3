@@ -207,6 +207,7 @@ for (const engine of engines) {
         if (result.checks[build].faults.includes('reopen lost an acknowledged strict row')) {
           if (engine === 'chromium') console.info(`seed refused: offset/chromium :: reopen lost an acknowledged strict row (${build})`);
           if (engine === 'firefox') console.info(`seed refused: offset/firefox :: reopen lost an acknowledged strict row (${build})`);
+          if (engine === 'safari') console.info(`seed refused: offset/safari :: reopen lost an acknowledged strict row (${build})`);
         }
         // A module that lacks `debt`, and one that lacks `maintain`, were each refused at open
         // with all four requests answered; a worker that does not look is caught. After a
