@@ -18,8 +18,7 @@ assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
 const { parseAst } = await import('rolldown/parseAst');
 const { minifySync } = await import('rolldown/utils');
-const pages = await import('./pages.mjs');
-export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks } = pages;
+export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks, embedSource } = await import('./pages.mjs');
 export const NIGHTLY = 'nightly-2026-08-21';
 export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
 export const NIGHTLY_RUSTC = ['-Zunstable-options', '-Cpanic=immediate-abort', '-Zlocation-detail=none'];
@@ -469,7 +468,7 @@ export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = f
   if (!game.devices || mixer) assertNoDeviceRules(game.name, names);
   if (mixer) return;
   assertDeviceExports(game, WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name));
-  assertOneCallDriver(names, game.name === 'starter-2d');
+  assertOneCallDriver(names, game.check?.singleView);
   if (!WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'bridge_new')) assertNoPublicationCode(names);
   if (!hasPost(sidecar)) assertNoPost(names, bytes);
   if (!heard && !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'messages_attach')) assertNoDeliveryQueue(game.name, names);
@@ -535,7 +534,7 @@ async function buildPage(argv, game, place) {
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
     else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
-    else if (file === 'pages.mjs') assert(lines <= 118 + 4 + 1, `page description reader ceiling with the Bun pin and the refusal of two pages of one name, and 4 lines for a page played by its bindings: ${lines}/${118 + 4 + 1} lines`);
+    else if (file === 'pages.mjs') assert(lines <= 118 + 4 + 1 + 7, `page description reader ceiling with the Bun pin and the refusal of two pages of one name, 4 lines for a page played by its bindings and 7 for command validation: ${lines}/${118 + 4 + 1 + 7} lines`);
     else if (file === 'plain.mjs') { assert(lines <= 50, `plain conversion ceiling: ${lines}/50`); shippedJsLines += lines; }
     else if (file === 'head.mjs') assert(lines <= 100, `the head's reader ceiling: ${lines}/${100} lines`);
     else if (file === 'bun-pin.mjs' || file === 'bundler-pin.mjs') assert(lines <= 15, `a pin guard's ceiling: ${file} ${lines}/15 lines`);
@@ -653,8 +652,9 @@ async function buildPage(argv, game, place) {
   const wasmNames = functionsOf(inspectWasm(compiler)).names;
   assertStoreLinks(game, exports, wasmNames);
   const heard = assertHeard(game.name, sidecar, exports), bridge = exports.includes('bridge_new');
+  const embed = game.embed && embedSource(await readFile('game/web/embed.mjs', 'utf8'), game.embed.command, schemaValues.messagesIn, bridge);
   if (development) {
-    assertOneCallDriver(wasmNames, game.name === 'starter-2d');
+    assertOneCallDriver(wasmNames, game.check?.singleView);
     if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, wasmNames);
   }
   const named = await optimizeWasm(sourcePath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, sidecar, heard }) });
@@ -684,7 +684,7 @@ async function buildPage(argv, game, place) {
   const omitted = Object.entries(schemaValues?.publications ?? {}).filter(([, shape]) => publication(shape).plain === null).map(([name]) => name);
   baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace('OMITTED_PUBLICATIONS', JSON.stringify(omitted));
   if (game.embed) baseSources['./plain.mjs'] = await readFile('game/web/plain.mjs', 'utf8');
-  if (game.embed) baseSources['./embed.mjs'] = (await readFile('game/web/embed.mjs', 'utf8')).replace('EMBED_COMMAND', JSON.stringify(game.embed.command));
+  if (game.embed) baseSources['./embed.mjs'] = embed;
   if (game.store) baseSources['./store.mjs'] = await readFile('game/web/store.mjs', 'utf8');
   // These entry points are kept out of line so the compiler's links name frames that can carry mips.
   const mips = development || frameMipCommands(wasmNames);
