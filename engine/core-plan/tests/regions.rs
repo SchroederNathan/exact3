@@ -207,6 +207,120 @@ fn eager_keyed_width_requires_a_positive_minimum_on_the_row_itself() {
 }
 
 #[test]
+fn eager_keyed_width_checks_css_and_grid_bounds_on_every_write() {
+    let source = r#"component App:
+  state minimum = "120px"
+  action change:
+    minimum = "80px"
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view min-width=minimum height=24
+      button "Change" press=change
+"#;
+    compile(source);
+    for value in ["1.px", "0.01px", "33554431.984375px", "33554432px"] {
+        let candidate = contract::compile(&source.replace("80px", value)).unwrap();
+        let gaps = admit(&Plan::decode(&candidate.encode()).unwrap())
+            .unwrap()
+            .missing;
+        assert_eq!(
+            gaps.get("list.eager-cross-size"),
+            Some(&1),
+            "{value}: {gaps:?}"
+        );
+    }
+}
+
+#[test]
+fn eager_keyed_width_requires_local_minimum_values() {
+    for value in ["saved", "minimum"] {
+        let mut plan = contract::compile(&format!(
+            r#"component App:
+  state saved = "120px"
+  derive minimum = saved
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view min-width={value} height=24
+"#,
+        ))
+        .unwrap();
+        plan.slots[0].persist = true;
+        let wire = Plan::decode(&plan.encode()).unwrap();
+        let gaps = admit(&wire).unwrap().missing;
+        assert_eq!(
+            gaps.get("list.eager-cross-size"),
+            Some(&1),
+            "{value}: {gaps:?}"
+        );
+    }
+}
+
+#[test]
+fn eager_keyed_width_excludes_route_placement() {
+    for site in ["list", "view"] {
+        let source = r#"component App:
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view min-width=120 height=24
+"#;
+        let mut plan = compile(&source.replace(
+            &format!("{site} "),
+            &format!("{site} testId=\"placeholder\" "),
+        ));
+        let index = plan
+            .bindings
+            .iter()
+            .position(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_schema::PropId::TestId as u16
+            })
+            .unwrap();
+        for prop in [
+            exact_schema::PropId::NavigationSplit,
+            exact_schema::PropId::NavigationKey,
+        ] {
+            plan.bindings.to_mut()[index].id = prop as u16;
+            let wire = Plan::decode(&plan.encode()).unwrap();
+            let gaps = admit(&wire).unwrap().missing;
+            assert_eq!(
+                gaps.get("list.eager-cross-size"),
+                Some(&1),
+                "{site}: {gaps:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn eager_keyed_width_excludes_theme_overrides() {
+    for (name, value) in [("120px", "0px"), ("block", "none"), ("static", "absolute")] {
+        let plan = compile(
+            r#"component App:
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view display="block" position="static" min-width="120px" height=24
+"#,
+        );
+        let mut themed = exact_plan::builder::PlanBuilder::from_plan(plan);
+        themed.theme_token(name, "", value, 1, &[]);
+        let gaps = admit(&themed.finish().unwrap()).unwrap().missing;
+        assert_eq!(
+            gaps.get("list.eager-cross-size"),
+            Some(&1),
+            "{name}: {gaps:?}"
+        );
+    }
+}
+
+#[test]
 fn virtualized_list_distinguishes_a_sibling_of_the_loop_from_a_second_row_root() {
     let mut window = compile(
         r#"component App:
