@@ -4,8 +4,15 @@
 //! No arbitrary JavaScript execution is attempted: any unrecognized statement,
 //! loop, branch, or DOM call fails closed with `"script"`.
 
-use crate::css::Selectors;
+use crate::{
+    css::{Rule, Selectors},
+    document::{js_space, skip_comments},
+};
 use std::collections::BTreeMap;
+
+mod grid;
+
+const MAX_ACTIONS: usize = 256;
 
 /// Exact SHA-256 of pinned `css/css-grid/alignment/support/style-change.js`.
 pub const STYLE_CHANGE_HELPER_SUFFIX: &str = "support/style-change.js";
@@ -39,6 +46,7 @@ pub enum ScriptAction {
 pub enum ElementRef {
     Body,
     Id(String),
+    FirstClass(String),
 }
 
 /// Parsed straight-line script block.
@@ -47,24 +55,7 @@ pub struct ParsedScript {
     pub has_done_call: bool,
 }
 
-fn js_space(c: char) -> bool {
-    crate::document::js_space(c)
-}
-
 const LINE_END: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
-
-fn skip_comments(mut source: &str) -> Result<&str, String> {
-    loop {
-        source = source.trim_matches(js_space);
-        if let Some(comment) = source.strip_prefix("//") {
-            source = comment.split_once(LINE_END).map_or("", |(_, rest)| rest);
-        } else if let Some(comment) = source.strip_prefix("/*") {
-            source = comment.split_once("*/").ok_or("script comment")?.1;
-        } else {
-            return Ok(source);
-        }
-    }
-}
 
 /// Convert a camelCase CSSOM `.style` property name to kebab-case CSS property name.
 pub fn camel_to_kebab(name: &str) -> Option<String> {
@@ -225,12 +216,26 @@ fn parse_multi_object(s: &str) -> Option<(MultiObj, &str)> {
     }
 }
 
+pub fn named_script(
+    source: &str,
+    entry: &str,
+    allow_style_change: bool,
+    rules: &[Rule],
+) -> Result<ParsedScript, String> {
+    if let Some(body) = extract_named_function(source, entry)? {
+        return parse_mutation_body(body, allow_style_change);
+    }
+    // Grid updates change both style and data attributes. The checker and
+    // cascade select on the original DOM throughout the transaction.
+    if allow_style_change || rules.iter().any(Rule::reads_attributes) {
+        return Err("script".into());
+    }
+    grid::parse(source, entry).ok_or_else(|| "script".into())
+}
+
 /// Extract a single parameterless named function definition `function name() { body }`
 /// from `source` if present (used when `<body onload="name()">` or `document.fonts.ready.then(() => { name(); })`).
-pub fn extract_named_function<'a>(
-    source: &'a str,
-    fn_name: &str,
-) -> Result<Option<&'a str>, String> {
+fn extract_named_function<'a>(source: &'a str, fn_name: &str) -> Result<Option<&'a str>, String> {
     let mut rest = skip_comments(source)?;
     for directive in [r#""use strict";"#, "'use strict';"] {
         if let Some(tail) = rest.strip_prefix(directive) {
@@ -261,10 +266,12 @@ pub fn extract_named_function<'a>(
     let Some(tail) = tail.strip_prefix(fn_name) else {
         return Ok(None);
     };
-    let tail = tail.trim_start_matches(js_space);
+    let Some(tail) = tail.trim_start_matches(js_space).strip_prefix('(') else {
+        return Ok(None);
+    };
     let tail = tail
-        .strip_prefix('(')
-        .and_then(|s| s.trim_start_matches(js_space).strip_prefix(')'))
+        .trim_start_matches(js_space)
+        .strip_prefix(')')
         .ok_or("script")?;
     let tail = tail.trim_start_matches(js_space);
     let body = tail.strip_prefix('{').ok_or("script")?;
@@ -329,7 +336,7 @@ pub fn parse_mutation_body(source: &str, allow_style_change: bool) -> Result<Par
     let mut has_done_call = false;
 
     while !body.is_empty() {
-        if actions.len() > 256 {
+        if actions.len() > MAX_ACTIONS {
             return Err("script".into());
         }
         // `var/let/const x = ...;`
@@ -574,7 +581,7 @@ pub fn parse_mutation_body(source: &str, allow_style_change: bool) -> Result<Par
         return Err("script".into());
     }
 
-    if actions.is_empty() {
+    if actions.is_empty() || actions.len() > MAX_ACTIONS {
         return Err("script".into());
     }
     Ok(ParsedScript {
@@ -591,7 +598,9 @@ pub fn parse_onload_fn_call(attr: &str) -> Option<(String, bool)> {
         let rest = rest.trim_start_matches(js_space).strip_prefix('(')?;
         let rest = rest.trim_start_matches(js_space).strip_prefix('(')?;
         let rest = rest.trim_start_matches(js_space).strip_prefix(')')?;
-        let rest = rest.trim_start_matches(js_space).strip_prefix("=>")?;
+        let rest = rest
+            .trim_start_matches(|c| js_space(c) && !LINE_END.contains(&c))
+            .strip_prefix("=>")?;
         let rest = rest.trim_start_matches(js_space);
         let rest = rest
             .strip_suffix(';')

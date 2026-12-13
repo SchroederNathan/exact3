@@ -123,7 +123,7 @@ struct Call {
     done: bool,
 }
 
-fn skip_comments(mut source: &str) -> Result<&str, String> {
+pub(crate) fn skip_comments(mut source: &str) -> Result<&str, String> {
     loop {
         source = source.trim_matches(js_space);
         if let Some(comment) = source.strip_prefix("//") {
@@ -650,9 +650,8 @@ impl<'a> Document<'a> {
             }
             let (script_index, in_body, source) = raw_inline_scripts.pop().unwrap();
             let (when, parsed) = if let Some((ref fn_name, waits_fonts)) = onload_fn {
-                let body_str = mutations::extract_named_function(&source, fn_name)?
-                    .ok_or_else(|| "script".to_owned())?;
-                let parsed = mutations::parse_mutation_body(body_str, style_change_loaded)?;
+                let parsed =
+                    mutations::named_script(&source, fn_name, style_change_loaded, &result.rules)?;
                 let when = if waits_fonts {
                     When::LoadAndFonts
                 } else {

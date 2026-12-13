@@ -141,6 +141,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   arrow. Exactly the last call completes the harness. Linked scripts, imports and handlers
   discovered outside these forms can enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
+- **Grid template changes.** A load handler may call a helper with literal
+  track lists, areas and records of expected item sizes and offsets. The
+  converter resolves targets by ID or the first element of a class. Each
+  checker call observes the grid after incremental layout, including new
+  positions for items placed by name. An empty area assignment can clear a
+  previous write if the original cascade had no area declaration. Both
+  browser documents run the original script. Refuse attribute selectors,
+  computed arguments, writes that replace an important declaration or change
+  the calculation table, and sequences over 256 expanded actions.
+  [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·
+  [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
 - **Fonts.** Only the pinned regular Ahem face supplies glyphs or line metrics.
   Text and line-box struts require the Ahem sheet and a checker called after
   `document.fonts.ready`. Once ready, `ch` uses the pinned face’s zero advance

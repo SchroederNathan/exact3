@@ -12,6 +12,89 @@ const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
 
 #[test]
+fn grid_template_changes_recompute_names_and_clear_areas() {
+    let page = r#"<style>
+        .board {display:grid;position:relative;grid-auto-flow:row dense;
+                grid-auto-columns:5px;grid-auto-rows:10px}
+        #anchor {grid-column:mark}
+        </style>
+        <script>
+        function place(columns, areas, point) {
+            var grid = document.getElementsByClassName('board')[0];
+            grid.style.gridTemplateColumns = columns;
+            grid.style.gridTemplateAreas = areas;
+            var probe = document.getElementById('probe');
+            probe.setAttribute('data-offset-x', point.left);
+            probe.setAttribute('data-offset-y', point.top);
+            checkLayout('.board', false);
+        }
+        function run() {
+            place('[mark] 20px', '"a ."', {'left':'20', 'top':'0'});
+            place('[mark] 20px', '', {'left':'0', 'top':'10'});
+            place('30px [mark] 10px', '', {'left':'0', 'top':'0'});
+            done();
+        }
+        </script>
+        <script>setup({explicit_done:true});</script>
+        <body onload="document.fonts.ready.then(() => { run(); })">
+        <div class="other board"><div id="anchor"></div><div id="probe"></div></div>"#;
+    let run = fixture(page, "", crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (3, 6));
+    let stale = fixture(
+        &page.replace("'top':'10'", "'top':'0'"),
+        "",
+        crate::seeds::HARNESS,
+    );
+    assert!(matches!(stale.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-y" && d.got == "10"));
+    for (from, to) in [
+        ("point.top", "other.top"),
+        ("point.top", "point.top + 10"),
+        ("columns, areas", "columns, columns"),
+        ("'left':'20'", "'left':'10', left:'20'"),
+        ("'left':'20'", "left:probe.offsetLeft"),
+        ("'top':'10'", "unused:'10'"),
+        ("function place", "functionplace"),
+        ("var grid", "var document"),
+        ("var probe", "if (false) return; var probe"),
+        ("'board')[0]", "'board')[1]"),
+        ("'probe'", "'missing'"),
+        ("checkLayout('.board'", "checkLayout('[data-offset-y]'"),
+        ("() =>", "()\n=>"),
+        ("done();", "done(); run();"),
+        ("done();", ""),
+    ] {
+        refuse(&page.replace(from, to), "", "script");
+    }
+    refuse(
+        &page.replace("</style>", "[data-offset-x]{height:5px}</style>"),
+        "",
+        "script",
+    );
+    refuse(
+        &page.replace("display:grid", "display:grid;grid-template-areas:'x y'"),
+        "",
+        "value grid-template-areas",
+    );
+    refuse(
+        &page.replace(
+            "display:grid",
+            "display:grid;grid-template-columns:5px!important",
+        ),
+        "",
+        "script priority",
+    );
+    refuse(
+        &page.replace("30px [mark]", "calc(10px + 5%) [mark]"),
+        "",
+        "script dynamic calc",
+    );
+    let call = "place('[mark] 20px', '', {'left':'0', 'top':'10'});";
+    refuse(&page.replace(call, &call.repeat(50)), "", "script");
+}
+
+#[test]
 fn grid_template_line_moves_inside_an_unchanged_grid_box() {
     let page = r#"<div style="position:relative;padding-top:4px">
         <div id="board" style="display:grid;grid-template-columns:30px">
