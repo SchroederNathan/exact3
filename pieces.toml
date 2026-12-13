@@ -674,6 +674,7 @@ grow = [
   [77, "Commit scale and translation with their animations and check the first frame in the UIKit appearance probe (LLP 1172.012 E1)."],
   [59, "Apply scale pivot offsets on the scale clock and verify resizing and conflicts (LLP 1172.012 E1)."],
   [181, "Share scroll arbitration with one UIKit layout pan recognizer and check movement, cancellation and target selection (LLP 1215.003 D1)."],
+  [21, "Keep the original touch position through UIKit recognition and test the first increment (LLP 1215.003 D1)."],
 ]
 
 [[piece]]

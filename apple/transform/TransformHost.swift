@@ -270,20 +270,39 @@ final class ScrollPolicyPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate
   var policy: UInt32 = 0
   var deliver: ((Bool, CGPoint) -> Void)?
   private var previous: CGPoint?
+  private var contact: CGPoint?
+
+  func touchDown(_ point: CGPoint) {
+    if contact == nil { contact = point }
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    if deliver != nil, let first = touches.first { touchDown(first.location(in: nil)) }
+    super.touchesBegan(touches, with: event)
+  }
+
+  override func reset() {
+    super.reset()
+    contact = nil
+    previous = nil
+  }
 
   func retire() {
+    contact = nil
     previous = nil
     deliver = nil
   }
 
   @objc func changed() {
-    track(state, translation: translation(in: nil), velocity: velocity(in: nil))
+    // Translation omits the distance travelled before UIKit recognized the pan.
+    let point = contact == nil ? translation(in: nil) : location(in: nil)
+    track(state, translation: point, velocity: velocity(in: nil))
   }
 
-  // UIKit reports cumulative translation. Window points stay stable even when
+  // Window points stay stable even when
   // the handler moves the view under the finger. Flush the last delta before lift.
   func track(_ phase: UIGestureRecognizer.State, translation point: CGPoint, velocity: CGPoint) {
-    if phase == .began { previous = .zero }
+    if phase == .began { previous = contact ?? .zero }
     guard let last = previous else { return }
     let cancelled = phase == .cancelled || phase == .failed
     let finished = cancelled || phase == .ended
