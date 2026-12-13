@@ -42,26 +42,8 @@ fn host(viewport: Viewport) -> exact_core_engine::HostInputs {
     }
 }
 
-#[test]
-fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
-    let hello = include_str!("../../../apps/hello/app.contract");
-    let plan = Plan::decode(&contract::compile(hello).unwrap().encode()).unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    assert_eq!(engine.open("/").unwrap(), "/");
-    let revision = engine.take_revision().unwrap().unwrap();
-    let header = revision.header;
-    let receipt = Acknowledgement::new(header.session, header.revision, header.generation);
-    assert!(engine.take_revision().unwrap().is_none());
-    assert_eq!(engine.refuse(receipt), Verdict::Accepted);
-    let whole = engine.take_revision().unwrap().unwrap();
-    assert!(whole.header.revision > header.revision);
-    assert_eq!(whole.header.whole, 1);
-    assert_eq!(engine.acknowledge(receipt), Verdict::OutOfOrder);
-    let mut scene = Snapshot::default();
-    scene.apply(&whole).unwrap();
-    let node = scene.tables().roots[0];
-    assert_eq!(scene.row::<Text>(node).unwrap().1, "Hello world");
-}
+#[path = "contract/text.rs"]
+mod text;
 
 /// Twelve characters of 3 million points, a size inside the range of a font size: one
 /// line where the offer holds them, and twelve lines, 36 million points and past the
@@ -213,19 +195,16 @@ fn display_prefix_suffix_distinguishes_both_ends_of_the_same_string() {
 
 #[test]
 fn display_includes_distinguishes_substrings_from_list_members() {
-    check_display_swap(
-        r#"component App:
-  state filter = "friends"
-  state tags = ["friend", "work"]
-  action toggle:
-    filter = (filter == "friends" ? "work" : "friends")
-  view:
-    column:
-      view height=24 display=(filter.includes("friend") ? "flex" : "none")
-      view height=36 display=(tags.includes(filter) ? "flex" : "none")
-      button "Toggle" press=toggle
-"#,
-    );
+    check_display_swap(include_str!(
+        "../../core-plan/tests/fixtures/display-includes.contract"
+    ));
+}
+
+#[test]
+fn display_index_of_uses_the_first_utf16_offset_or_list_position() {
+    check_display_swap(include_str!(
+        "../../core-plan/tests/fixtures/display-index-of.contract"
+    ));
 }
 
 fn check_display_swap(source: &str) {
@@ -489,26 +468,28 @@ fn zero_row_insets_preserve_geometry_across_resize_and_append() {
     }
 }
 
+fn find(engine: &mut exact_core_engine::CoreEngine, id: &str) -> Option<u32> {
+    use exact_engine_api::{Answered, Question};
+    let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap() else {
+        panic!("expected a node lookup");
+    };
+    node
+}
+
 #[test]
 fn window_padding_keeps_only_the_rows_around_each_scroll_position() {
     use exact_core_engine::CoreEngine;
-    use exact_engine_api::{Answered, Cause, Question, ScrollMotion};
-
-    fn find(engine: &mut CoreEngine, id: &str) -> Option<u32> {
-        let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
-        else {
-            panic!("expected a node lookup");
-        };
-        node
-    }
+    use exact_engine_api::{Cause, ScrollMotion};
 
     let source = include_str!("../../core-plan/tests/fixtures/window-padding.contract");
-    let plan = contract::compile(source).unwrap();
-    for origin in [true, false] {
+    let rows = include_str!("../../core-plan/tests/fixtures/window-row-padding.contract");
+    let plans =
+        [source, &rows.replace(r#""0%""#, r#""0px""#), rows].map(|s| contract::compile(s).unwrap());
+    for (plan, origin) in plans.iter().flat_map(|p| [(p, true), (p, false)]) {
         let mut engine = if origin {
-            CoreEngine::new_origin(&plan, 1, host(VIEWPORT), false)
+            CoreEngine::new_origin(plan, 1, host(VIEWPORT), false)
         } else {
-            CoreEngine::new(&plan, 1, host(VIEWPORT))
+            CoreEngine::new(plan, 1, host(VIEWPORT))
         }
         .unwrap();
         engine.open("/").unwrap();
@@ -1008,15 +989,7 @@ fn a_named_style_follows_the_body_wherever_it_is_mounted() {
 #[test]
 fn window_start_matches_the_omitted_origin_on_open_and_scroll() {
     use exact_core_engine::CoreEngine;
-    use exact_engine_api::{Answered, Cause, Question, ScrollMotion};
-
-    fn find(engine: &mut CoreEngine, id: &str) -> Option<u32> {
-        let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
-        else {
-            panic!("expected a node lookup");
-        };
-        node
-    }
+    use exact_engine_api::{Cause, ScrollMotion};
 
     let explicit = include_str!("../../core-plan/tests/fixtures/window-start.contract");
     let default = explicit.replace(r#"scroll-start="start""#, "");
