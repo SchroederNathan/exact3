@@ -448,7 +448,7 @@ Use curated presets and architectural shapes instead of flat boxes and hand-gues
 
 ## 6. Cameras
 
-The one thing to know is that camera motion belongs to a view, not to saved game state.
+Camera motion belongs to a view. To inspect several regions at the same tick without changing the save or world hash, see [Approaching Storm's detached cameras](fixtures/storm/README.md). Its `./game inspect --example review` target selects a camera at launch and uses `--shot` to name each capture.
 
 Call `view.camera` for a hand-set camera for this run. Install a stateful rig with `view.rig`; a `Follow` rig can add offset, dead zone, smoothing, look-ahead, and bounds. `cut_camera` marks the current change as a cut so interpolation does not sweep through it. Each viewer owns its rig and camera history independently.
 
