@@ -74,7 +74,9 @@ const uint8_t *exact_session_stress_reflow(void *, float, float, float, uint32_t
 #[path = "gesture_hooks.rs"]
 mod gesture_hooks;
 pub(super) use exact_apple_stamp::gesture::needs_gesture_bridge;
-pub(super) use gesture_hooks::{plan_uses_gesture_commits, GESTURE_BRIDGE_C_HEADER};
+pub(super) use gesture_hooks::{
+    is_gesture_commit, plan_uses_gesture_commits, GESTURE_BRIDGE_C_HEADER,
+};
 
 impl SwiftHooks {
     pub(super) fn configure_window_hosts(
@@ -586,20 +588,7 @@ impl SwiftHooks {
                 out.push_str("  @inline(__always) func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) {}\n");
             }
             if self.gesture_commits {
-                out.push_str("  @MainActor func dispatchGestureCommit(_ nodeId: UInt64, _ wire: UInt32, _ payload: String) {\n");
-                out.push_str("    guard let target = snapshot?.nativeTarget(UInt32(nodeId)), let kind = SceneNativeEvent(rawValue: wire) else {\n");
-                out.push_str(
-                    "      if wire == 17 { ExactGestureBridge.rejectReorderHold(in: self) }\n",
-                );
-                out.push_str("      return\n");
-                out.push_str("    }\n");
-                out.push_str(
-                    "    let ok = nativeInput(target, kind, value: payload, reportError: false)\n",
-                );
-                out.push_str(
-                    "    if wire == 17 && !ok { ExactGestureBridge.rejectReorderHold(in: self) }\n",
-                );
-                out.push_str("  }\n");
+                gesture_hooks::emit_commit(out);
             }
             out.push_str("  @MainActor func resetRecycledGesture(_ view: UIView) { ExactGestureBridge.resetRecycled(view, in: self) }\n");
             let _ = writeln!(
@@ -1073,6 +1062,7 @@ impl SwiftHooks {
             );
         }
         if self.transform {
+            gesture_hooks::emit_pan(out, self.gesture_commits);
             out.push_str(
                 "@MainActor @inline(__always) func applyTransformOnlyHook(_ view: SessionView, _ revision: SceneRevision, _ tables: UInt64, _ whole: Bool) -> Bool { view.tryApplyTransformOnly(revision, tables: tables, whole: whole) }\n\
                  @MainActor @inline(__always) func applyTransformDeltaHook(_ view: SessionView, _ revision: SceneRevision) { view.applyTransformDelta(revision) }\n\

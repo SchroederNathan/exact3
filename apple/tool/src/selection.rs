@@ -940,6 +940,23 @@ pub fn style_refusals_for_tier(plan: &exact_plan::Plan, tier2: bool) -> Vec<(u32
         .flat_map(|(i, n)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
             let reorder_handle = has_reorder_handle(plan, &n);
+            let competing_pan = n
+                .handlers
+                .iter()
+                .any(|h| plan.handler(h).event == exact_plan::EventKind::Pan)
+                && (gesture
+                    || reorder_handle
+                    || n.bindings.iter().any(|id| {
+                        let b = plan.binding(id);
+                        b.kind == exact_plan::BindingKind::Prop
+                            && matches!(
+                                exact_schema::PropId::from_wire(b.id),
+                                Some(
+                                    exact_schema::PropId::HeightDragFor
+                                        | exact_schema::PropId::TransformDragFor
+                                )
+                            )
+                    }));
             let is_input = n.node_type == NodeType::TextInput as u8;
             n.bindings
                 .iter()
@@ -963,6 +980,7 @@ pub fn style_refusals_for_tier(plan: &exact_plan::Plan, tier2: bool) -> Vec<(u32
                     (!carried && !(heading_only && has_heading(plan, &n)))
                         .then_some((i as u32, name))
                 })
+                .chain(competing_pan.then_some((i as u32, "pan")))
         })
         .chain(exact_core_plan::presentation::invalid_handles(plan))
         .collect()

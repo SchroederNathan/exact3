@@ -4759,6 +4759,10 @@
     [
       "refresh",
       28
+    ],
+    [
+      "pan",
+      29
     ]
   ],
   "native_field_events": [],

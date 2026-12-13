@@ -17,9 +17,21 @@ const SNAP: u8 = 64;
 #[cfg(not(exact_core_no_std))]
 const PRESENTATION: u8 = 128;
 
+pub(crate) fn handlers(plan: &Plan) -> u8 {
+    #[cfg(not(exact_core_no_std))]
+    if crate::presentation::hears_pan(plan) {
+        return PRESENTATION;
+    }
+    let _ = plan;
+    0
+}
+
 pub fn selection(plan: &Plan) -> u8 {
     #[cfg(exact_native)]
-    return plan.bindings.iter().fold(0, |mask, b| mask | binding(&b));
+    return plan
+        .bindings
+        .iter()
+        .fold(handlers(plan), |mask, b| mask | binding(&b));
     #[cfg(not(exact_native))]
     {
         let _ = plan;
@@ -31,9 +43,9 @@ pub fn selection(plan: &Plan) -> u8 {
 /// with `exact_native` (and optionally `exact_scene_admission` when `scene_admission == true`),
 /// independent of whether the build tool itself was compiled with `--cfg exact_native`.
 pub fn selection_for_native(plan: &Plan, scene_admission: bool) -> u8 {
-    plan.bindings
-        .iter()
-        .fold(0, |mask, b| mask | binding_for(&b, scene_admission))
+    plan.bindings.iter().fold(handlers(plan), |mask, b| {
+        mask | binding_for(&b, scene_admission)
+    })
 }
 
 fn binding_for(b: &exact_plan::BindingsRow, scene_admission: bool) -> u8 {

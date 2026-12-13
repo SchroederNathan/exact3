@@ -35,27 +35,19 @@ impl CapturedInputs {
             || exact_core_link::plan_uses_native_views(plan)
             || exact_core_link::plan_uses_refresh(plan)
             || plan.handlers.iter().any(|h| {
-                matches!(
-                    h.event,
-                    EventKind::Press
-                        | EventKind::Input
-                        | EventKind::Change
-                        | EventKind::Key
-                        | EventKind::Hover
-                        | EventKind::Load
-                        | EventKind::Message
-                        | EventKind::Submit
-                        | EventKind::Refresh
-                        | EventKind::Swiperight
-                        | EventKind::Swipeleft
-                        | EventKind::Detentrelease
-                        | EventKind::Heightrelease
-                        | EventKind::Transformrelease
-                        | EventKind::Longpress
-                        | EventKind::Dblclick
-                        | EventKind::Panrelease
-                        | EventKind::Reorderdrop
-                )
+                super::swift_hooks::is_gesture_commit(h.event)
+                    || matches!(
+                        h.event,
+                        EventKind::Press
+                            | EventKind::Input
+                            | EventKind::Change
+                            | EventKind::Key
+                            | EventKind::Hover
+                            | EventKind::Load
+                            | EventKind::Message
+                            | EventKind::Submit
+                            | EventKind::Refresh
+                    )
             });
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
     }

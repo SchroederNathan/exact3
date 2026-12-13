@@ -323,6 +323,7 @@ grow = [
   [3, "Generate the hyphenation enum beside the paragraph fields (LLP 1172.023.000 R4)."],
   [58, "Generate the symbol modes and named colors and share the image style constructor (LLP 1172.023.000 R15)."],
   [13, "Read the first text baseline when the linked scene typography reports it."],
+  [4, "Append pan without changing release or drag event numbers (LLP 1215.003 D1)."],
 ]
 
 [[piece]]
@@ -672,6 +673,7 @@ grow = [
   [58, "Preserve the position of exit snapshots during UIKit scene and navigation layout and check the live stacking order (LLP 1172.012 E4)."],
   [77, "Commit scale and translation with their animations and check the first frame in the UIKit appearance probe (LLP 1172.012 E1)."],
   [59, "Apply scale pivot offsets on the scale clock and verify resizing and conflicts (LLP 1172.012 E1)."],
+  [181, "Share scroll arbitration with one UIKit layout pan recognizer and check movement, cancellation and target selection (LLP 1215.003 D1)."],
 ]
 
 [[piece]]
@@ -1015,6 +1017,7 @@ grow = [
   [25, "Carry four independent transition timings and select the first tab only for eligible system Back requests (LLP 1215.003, LLP 1212.003)."],
   [47, "Cover the live AppKit clip while measuring rows and distinguish a settled end jump (LLP 1172.002 E7)."],
   [245, "Resolve scale pivots against the mounted box, share gesture detection and test native transforms (LLP 1172.012 E1)."],
+  [126, "Select the scroll policy for layout pans and test bounded incremental input and release ownership (LLP 1215.003 D1)."],
 ]
 
 [[piece]]

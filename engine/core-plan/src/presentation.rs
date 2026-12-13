@@ -9,7 +9,8 @@ use exact_schema::{PropId, StyleId};
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Presentation {
     pub continuous: bool,
-    /// 0 = default, 1 = none, 2 = pan-x, 3 = pan-y.
+    /// Low two bits select auto, none, pan-x or pan-y. Bits 2 and 3
+    /// request incremental pan deltas and the matching release velocity.
     pub touch: u32,
     /// Bits 0..3 select scale, opacity, translate and height respectively.
     /// Bit 5 binds translation to a scale pivot instead of a separate transition.
@@ -21,6 +22,14 @@ pub struct Presentation {
     pub depth: u32,
     pub photo: bool,
     pub target: bool,
+}
+
+pub fn hears_pan(plan: &Plan) -> bool {
+    plan.handlers.iter().any(|h| h.event == EventKind::Pan)
+}
+
+pub fn needed(plan: &Plan) -> bool {
+    hears_pan(plan) || plan.bindings.iter().any(|b| selects(&b))
 }
 
 pub fn selects(b: &BindingsRow) -> bool {
@@ -239,6 +248,18 @@ pub fn resolve(plan: &Plan) -> Vec<Presentation> {
                     rows[i].photo = photo;
                 }
             }
+        }
+        let hears = |event| {
+            node.handlers
+                .iter()
+                .any(|id| plan.handler(id).event == event)
+        };
+        if hears(EventKind::Pan) {
+            rows[i].touch |= if hears(EventKind::Panrelease) {
+                4 | 8
+            } else {
+                4
+            };
         }
     }
     rows

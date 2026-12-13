@@ -1,0 +1,44 @@
+@main struct PanProbe {
+  @MainActor static func main() {
+    let gate = ScrollPolicyPan(target: nil, action: nil)
+    var moves: [CGPoint] = []
+    var releases: [CGPoint] = []
+    gate.deliver = { release, point in
+      if release { releases.append(point) } else { moves.append(point) }
+    }
+    gate.policy = 3 | 4 | 8
+    let scroll = UIScrollView()
+    precondition(gate.canPrevent(scroll.panGestureRecognizer))
+    precondition(gate.accepts(CGPoint(x: -20, y: 8)))
+    precondition(!gate.accepts(CGPoint(x: 4, y: -9)))
+    gate.policy = 2 | 4 | 8
+    precondition(!gate.accepts(CGPoint(x: -20, y: 8)))
+    precondition(gate.accepts(CGPoint(x: 4, y: -9)))
+    func sample(_ state: UIGestureRecognizer.State, _ x: CGFloat, _ y: CGFloat) {
+      gate.track(state, translation: CGPoint(x: x, y: y), velocity: CGPoint(x: -612, y: 2))
+    }
+    sample(.failed, 0, 0)
+    precondition(releases.isEmpty)
+    sample(.began, 2, 7)
+    sample(.changed, 4, 10)
+    sample(.ended, 3, 14)
+    precondition(moves == [CGPoint(x: 2, y: 7), CGPoint(x: 2, y: 3), CGPoint(x: -1, y: 4)])
+    precondition(releases == [CGPoint(x: -612, y: 2)])
+    sample(.began, 0, 0)
+    sample(.changed, 0, -17)
+    sample(.cancelled, 0, -100)
+    sample(.ended, 0, -100)
+    precondition(moves.count == 4 && moves.last == CGPoint(x: 0, y: -17))
+    precondition(releases.count == 2 && releases.last == .zero)
+    gate.policy = 4
+    precondition(gate.accepts(CGPoint(x: 1, y: 2)))
+    sample(.began, 2, 0)
+    sample(.ended, 2, 0)
+    precondition(moves.count == 5 && releases.count == 2)
+    sample(.began, 0, 0)
+    gate.retire()
+    sample(.ended, 4, 3)
+    precondition(moves.count == 5 && releases.count == 2)
+    print("incremental pan passed")
+  }
+}

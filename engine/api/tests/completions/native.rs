@@ -105,6 +105,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::TransformGeometry
             | NativeEvent::DoubleTap
             | NativeEvent::LongPress
+            | NativeEvent::Pan
             | NativeEvent::PanRelease
             | NativeEvent::ReorderDrop
             | NativeEvent::Refresh => continue,

@@ -231,6 +231,7 @@ func syncBoxShadowTransformHook(_: SessionView, _: UInt32, _: CATransform3D) {}
 func reapplyMotionTransformsHook(_: SessionView, _: SceneRevision) {}
 
 func nativeSearchField(_ view: UIView?) -> Bool { false }
+@MainActor func connectPan(_ pan: ScrollPolicyPan, to host: SessionView, node: UInt32) {}
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 

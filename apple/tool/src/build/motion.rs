@@ -26,7 +26,7 @@ pub(super) fn select_visual_hosts(
         sources.push(crate::root().join("apple/shadow/BoxShadowHost.swift"));
     }
     let uses_transform = exact_core_link::plan_uses_translate(plan)
-        || plan.bindings.iter().any(|b| exact_core_plan::presentation::selects(&b));
+        || exact_core_plan::presentation::needed(plan);
     let transform = !canvas && (resident || uses_transform);
     if transform {
         sources.push(crate::root().join("apple/transform/TransformHost.swift"));

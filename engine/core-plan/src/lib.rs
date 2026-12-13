@@ -205,10 +205,8 @@ impl Links {
     }
 
     fn lookup<const SELECT: u32>(self) -> impl Fn(&str) -> Option<Lower> {
-        self.target_lookup::<SELECT>(
-            cfg!(exact_host_appkit),
-            cfg!(target_os = "ios") || matches!(self.style_column, Some(StyleColumn::Ios)),
-        )
+        let ios = cfg!(target_os = "ios") || self.style_column == Some(StyleColumn::Ios);
+        self.target_lookup::<SELECT>(cfg!(exact_host_appkit), ios)
     }
 
     fn target_lookup<const SELECT: u32>(
@@ -218,7 +216,7 @@ impl Links {
     ) -> impl Fn(&str) -> Option<Lower> {
         move |key| {
             support::lookup(key)
-                .or_else(|| (uikit && key == "style.layout_transition").then_some(Lower::Metadata))
+                .or_else(|| (uikit && matches!(key, "style.layout_transition" | "handlers.event.pan")).then_some(Lower::Metadata))
                 .filter(|rule| {
                     appkit || (!matches!(rule, Lower::Style(p) if p.scroll_spacing())
                         && !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
@@ -809,7 +807,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
     let mut need_stacking = SELECT & links.property_mask & PAINT_ORDER == 0;
     let (mut missing_typography, mut missing_stacking) = (false, false);
     #[cfg(exact_native)]
-    let mut native_required = 0;
+    let mut native_required = native_tables::handlers(p);
     for (index, b) in p.bindings.iter().enumerate() {
         let id = exact_plan::BindingsId(index as u32);
         let mut mapped = |key: String, count| {
