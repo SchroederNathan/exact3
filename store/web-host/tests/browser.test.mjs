@@ -110,7 +110,8 @@ async function openSafari() {
         async evaluate(fn, arg) {
           const {value, error} = await call('POST', `${path}/execute/async`, {args: [arg ?? null], script:
             `const done = arguments[1]; Promise.resolve(arguments[0]).then(${fn})` +
-            '.then(value => done({value}), error => done({error: String(error?.stack ?? error)}));'});
+            // Safari's stack omits the assertion message.
+            '.then(value => done({value}), error => done({error: [String(error), error?.stack].join("\\n")}));'});
           if (error !== undefined) throw Error(`safari: ${error}`);
           return value;
         },
