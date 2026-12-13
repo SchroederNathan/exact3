@@ -415,13 +415,12 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
       if (wrote < 2_500_000 || (await store.call('rest', {ms: 0})).ran) throw Error(`${calls} calls behind an open wrote ${wrote} bytes`);
       await fill(`${name}-commit`);
       await beside.call('rest');
-      await beside.call('pace');
+      await beside.call('pace', {replies: true});
       const [, put] = await Promise.all([open(beside, `${name}-commit`), beside.send('commit', {bytes: batch(edits(8200, 1, contents(2))), strict: true})]);
-      // Its reply is not held: the open's calls, which write the logs into a run, are behind it.
-      const early = await beside.call('pace');
-      const before = early.log.reduce((sum, [letter, bytes]) => sum + (letter === 'm' ? bytes : 0), 0);
-      const order = letters([...early.log, ...await drained(beside)]).replace(/e/g, '');
-      if (!put.ok || !/^cm/.test(order) || before > 1_250_000) throw Error(`a commit posted with an open waited for the open's calls or was refused: ${put.refusal?.kind ?? `${before} bytes written before its reply, ${summary(order)}`}`);
+      // Both replies must precede maintenance. Observe the posts in the
+      // worker because the page may resume after all the calls have finished.
+      const order = letters(await drained(beside)).replace(/e/g, '');
+      if (!put.ok || !/^rcrm/.test(order)) throw Error(`a commit posted with an open waited for the open's calls or was refused: ${put.refusal?.kind ?? summary(order)}`);
       // Left alone, the first store settles; opened again, it is followed by nothing.
       await leftAlone(store);
       await store.call('close');

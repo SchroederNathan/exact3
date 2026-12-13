@@ -418,6 +418,7 @@ let stepped = false, stepRefused = false, committed = false;
 // of the debt, `s` its question of the pool's step, and `r` once a reply is posted. And
 // whether a maintenance call was refused with no reply posted since: a call of the worker's own.
 let last, unanswered = false;
+let traceReplies = defect?.startsWith('debt-held');
 // The refusal a seeded worker keeps, and the commits that arrived next behind an open
 // while a commit was unanswered.
 let kept = 0, prior, swallows = false, untold = false;
@@ -457,8 +458,7 @@ serve({
     // A seeded worker says a store is new by the names it made.
     if (defect === 'fresh-made' && reply.value?.made !== undefined) reply.value.fresh = reply.value.made > 0;
     last = 'r';
-    // In the case of a reply held past five sixths, `r` is a reply posted.
-    if (defect?.startsWith('debt-held')) pace?.push(['r', 0, 0]);
+    if (traceReplies) pace?.push(['r', 0, 0]);
     // A seeded worker serves the commit behind a held reply ahead of it, where a call of its own was refused.
     const jumps = defect === 'quota-own-jumps' && unanswered && commits.size > 1;
     unanswered = !!(kept = 0);
@@ -537,6 +537,7 @@ self.onmessage = async event => {
     // And whether a store left alone has another call to make, and the file calls so far.
     self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0, overlap, going, files: fileCalls, ...(data.waits && {waits: asks?.() === 1})}});
     pace = [];
+    if (data.replies) traceReplies = true;
     overlap = 0;
   } else if (data.op === 'reads') {
     // Answers the counts since the last asking, and takes the number of commits to come.
