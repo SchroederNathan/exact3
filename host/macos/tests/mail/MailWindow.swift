@@ -9,6 +9,12 @@ extension ExactMacAppDelegate {
       guard let id = find(name) else { return "" }
       return host.snapshot?.text(id) ?? ""
     }
+    func backdrop(_ id: String) -> NSView? {
+      guard let node = find(id), let backdrop = host.views[node]?.subviews.first,
+        isAppBackdropSubview(backdrop)
+      else { return nil }
+      return backdrop.subviews.first
+    }
     func expect(_ name: String, _ value: String) {
       if text(name) != value {
         fatalError("\(name) expected \(value), got \(text(name))")
@@ -223,7 +229,29 @@ extension ExactMacAppDelegate {
         }
         expect("filter-value", "i")
         if mode == "search" { precondition(text("count") != "200 loaded") }
+        if cycle == 0 {
+          if mode == "search" {
+            let sidebar = backdrop("command-bar") as? NSVisualEffectView
+            precondition(sidebar?.material == .sidebar)
+          } else if #available(macOS 26.0, *) {
+            guard let face = backdrop("commands") as? NSGlassEffectView
+            else { fatalError("missing glass on the Commands button") }
+            guard let panel = backdrop("command-bar") as? NSGlassEffectView
+            else { fatalError("missing glass on the palette") }
+            precondition(face.style == .clear && face.tintColor == NSColor.controlAccentColor)
+            precondition(panel.style == .regular && panel.cornerRadius == 14)
+            #if compiler(>=6.4)
+              if #available(macOS 27.0, *) {
+                precondition(face.effectIsInteractive && !panel.effectIsInteractive)
+              }
+            #endif
+          }
+        }
         escape()
+        if cycle == 0 {
+          precondition(backdrop("commands") == nil, "a closed command retained its glass")
+          print("Checked \(mode) material and removal")
+        }
       }
       key("compose", "c", 8)
       expect("mode", "compose")
@@ -517,6 +545,36 @@ extension ExactMacAppDelegate {
       }
       until("burst " + direction) { text("cursor") == "Thread \(row)" }
     }
+    func showHelp() -> NSPanel {
+      precondition(host.performAccessiblePress(find("help")!))
+      until("acknowledged showModal") { appOpenDialogsCount(host) == 1 }
+      let panel = host.views[find("shortcuts")!]!.window as! NSPanel
+      precondition(panel.title == "Keyboard Shortcuts" && panel.canBecomeKey)
+      if visible { until("attached help panel") { panel.sheetParent === window } }
+      return panel
+    }
+    let help = showHelp()
+    help.cancelOperation(nil)
+    until("preventDefault") { text("hint") == "Press Escape to dismiss" }
+    precondition(appOpenDialogsCount(host) == 1 && macInputWindow(host) === help)
+    help.cancelOperation(nil)
+    until("close without a cancel edit") {
+      appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 1"
+    }
+    let reopened = showHelp()
+    help.cancelOperation(nil)
+    if macCoreOffMain {
+      let node = find("shortcuts")!
+      let dialogs = host.dialogHostStorage as! MacDialogHost
+      dialogs.resolveClose(
+        node, request: 2, generation: host.snapshot!.node(node)!.generation, allowed: true)
+    }
+    precondition(macInputWindow(host) === reopened && reopened !== help)
+    precondition(host.performAccessiblePress(find("done-help")!))
+    until("acknowledged close") {
+      appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 2"
+    }
+    print("Checked dialog commands, cancel veto, dismissal and reopen on the mail window")
     // A layout may produce different characters at the same physical key position.
     // Check this after the cold shortcut measurement to avoid initializing keyboard services.
     let chords: [(String, String, NSEvent.ModifierFlags, String)] = [

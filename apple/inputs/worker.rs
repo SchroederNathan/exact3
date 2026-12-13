@@ -158,31 +158,13 @@ struct WorkerCore {
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(exact_canvas_images)]
     pending_image_sizes: Arc<Mutex<VecDeque<Vec<exact_apple_session::ImageSize>>>>,
+    #[cfg(all(exact_host_appkit, exact_native))]
+    last_close_request: u64,
     live_scroll_nodes: Vec<u32>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
 }
 
 impl WorkerCore {
-    #[cfg(any(test, feature = "worker-haptics"))]
-    fn publish_haptics(&mut self) -> bool {
-        let mut cues = Vec::new();
-        self.loaded.engine.take_haptics(|code| cues.push(code));
-        if cues.is_empty() {
-            return false;
-        }
-        let mut m = self.meta.0.lock().unwrap();
-        if m.closed {
-            return false;
-        }
-        if m.haptics.is_empty() {
-            m.haptics = cues;
-            true
-        } else {
-            m.haptics.extend(cues);
-            false
-        }
-    }
-
     fn quiet_intervals(&self) -> BTreeMap<u32, (f64, f64)> {
         let mut quiet = BTreeMap::new();
         for &node in &self.live_scroll_nodes {
@@ -351,6 +333,8 @@ impl Engine for WorkerCore {
         self.apply_pending_fixtures();
         self.advance_loader_clock();
         let v = self.loaded.run();
+        #[cfg(all(exact_host_appkit, exact_native))]
+        self.publish_close_decision();
         let now = self.loaded.now();
         self.loaded.settle(now);
         self.loaded.forget_turns(self.loaded.next_turn_index());
@@ -395,6 +379,9 @@ impl Engine for WorkerCore {
     }
 
     fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
+        #[cfg(all(exact_host_appkit, exact_native))]
+        let v = self.acknowledge_dialogs(a);
+        #[cfg(not(all(exact_host_appkit, exact_native)))]
         let v = self.loaded.acknowledge(a);
         self.refresh_meta();
         v
@@ -575,7 +562,10 @@ impl WorkerSession {
                     }
                     let _ = pthread_set_qos_class_self_np(0x21, 0);
                 }
-                let engine = match construct() {
+                let engine = construct();
+                #[cfg(all(exact_host_appkit, exact_native))]
+                let engine = engine.and_then(|e| mac::install_inputs(e, &meta_construct));
+                let engine = match engine {
                     Ok(mut e) => {
                         let _ = e
                             .live_clock(Box::new(move || clock_construct.lock().unwrap().sample()));
@@ -589,8 +579,6 @@ impl WorkerSession {
                         panic!("worker core construction failed");
                     }
                 };
-                #[cfg(all(exact_host_appkit, exact_native))]
-                let engine = mac::install_inputs(engine, &meta_construct);
                 let mut loaded: SessionLoader<CoreEngine> =
                     Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
                         e.next_turn_index() as usize
@@ -619,6 +607,8 @@ impl WorkerSession {
                     pending_kept_seed: kept_construct,
                     #[cfg(exact_canvas_images)]
                     pending_image_sizes: image_sizes_construct,
+                    #[cfg(all(exact_host_appkit, exact_native))]
+                    last_close_request: 0,
                     live_scroll_nodes: Vec::new(),
                     live_exchanges: BTreeMap::new(),
                 };
@@ -646,7 +636,7 @@ impl WorkerSession {
                 }
             },
             #[cfg(exact_host_appkit)]
-            exact_apple_session::PAGE_LINKED.then_some(mac::apply_focus),
+            Some(mac::apply_window),
             #[cfg(not(exact_host_appkit))]
             None,
             #[cfg(any(test, feature = "worker-haptics"))]
@@ -1085,25 +1075,6 @@ pub unsafe extern "C" fn exact_worker_set_wake(
     (*raw.cast::<WorkerSession>()).set_wake(ctx, wake_fn, drop_fn);
 }
 
-/// # Safety
-/// The worker session is live. The receiver may write to its context and
-/// must not reenter the session.
-#[cfg(any(test, feature = "worker-haptics"))]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_take_haptics(
-    raw: *mut c_void,
-    context: *mut c_void,
-    emit: exact_apple_session::HapticEmit,
-) {
-    let (Some(session), Some(emit)) = (raw.cast::<WorkerSession>().as_ref(), emit) else {
-        return;
-    };
-    let cues = std::mem::take(&mut session.meta.0.lock().unwrap().haptics);
-    for code in cues {
-        emit(context, code);
-    }
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_take(raw: *mut c_void) -> *mut c_void {
     let s = &mut *raw.cast::<WorkerSession>();
@@ -1483,6 +1454,12 @@ pub unsafe extern "C" fn exact_worker_free(raw: *mut c_void) {
         drop(Box::from_raw(raw.cast::<WorkerSession>()));
     }
 }
+
+#[cfg(any(test, feature = "worker-haptics"))]
+#[path = "worker_haptics.rs"]
+mod haptics;
+#[cfg(any(test, feature = "worker-haptics"))]
+pub use haptics::exact_worker_take_haptics;
 
 #[cfg(any(exact_host_appkit, test))]
 #[path = "worker_mac.rs"]

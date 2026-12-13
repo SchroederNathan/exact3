@@ -687,7 +687,9 @@ fn build_at(
         let owner = swift_hooks::owner_policy(&plan);
         let fold_env = owner.enabled || resident.is_some() || crate::selection::fold_env(&plan);
         viewport |= crate::selection::viewport(&plan) || fold_env;
-        nav_chrome |= crate::selection::navigation_chrome(&plan)
+        let search = resident.is_some() || dynamic_core || crate::selection::header_search(&plan);
+        nav_chrome |= search
+            || crate::selection::navigation_chrome(&plan)
             || native_tab_bar
             || (owner.enabled && owner.routed);
         if hrefs {
@@ -758,7 +760,8 @@ fn build_at(
         gestures = swift_hooks::needs_gesture_bridge(&plan);
         own.set_gestures(gestures);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
-        let native_interactions = alerts || hrefs || field_keys || hover || gesture_commits;
+        let native_interactions =
+            alerts || hrefs || field_keys || hover || gesture_commits || search;
         captured_inputs::add_event_sources(
             &mut sources,
             &plan,
@@ -1247,6 +1250,7 @@ fn build_at(
             dynamic_core,
         );
         has_acceptance = hooks.has_acceptance();
+        hooks.select_header_search(search && origin.is_none(), &mut sources);
         hooks.emit(&mut registry);
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
         let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);

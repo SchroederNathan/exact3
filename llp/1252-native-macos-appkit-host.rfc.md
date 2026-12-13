@@ -489,8 +489,12 @@ in `app.json` to keep Core on main. Setting it to `true` preserves the
 capability checks in `host/macos/src/select.rs`. Development builds,
 prebuilt hosts, signed update plans and plans requiring direct session
 access keep Core on main. Examples include network transport, routing,
-embedded web content, custom fonts, images, dialogs and scroll or reach
-handlers.
+embedded web content, custom fonts, images and scroll or reach handlers.
+
+A supported list can include dialogs. The mail test opens a glass keyboard
+shortcuts panel, vetoes the first dismissal, allows the second without an
+edit, then reopens the panel and closes it by command. Both the native
+store and Ibex3 use the same AppKit path (LLP 1258.001 D2.2).
 
 The application worker owns the VM and store. It exchanges owned batches
 through the window. Only the engine worker applies replies to Core and
@@ -672,7 +676,9 @@ the AppKit layer tree. During live scrolling in a worker window, defer
 that sort for vertically separated rows containing only static labels
 inside the row bounds. Controls, interactive rows, overhanging labels,
 overlap, shadows, material, visual effects and nonzero stacking ranks
-use the ordinary ordering path. The same accessibility settings that
+use the ordinary ordering path. A row containing a material or glass group
+has a backdrop subview and fails the static label check. Materials outside
+the list do not affect the check. The same accessibility settings that
 disable recycling also disable deferral.
 
 Recheck the rows at the next revision, even on a text-only change.

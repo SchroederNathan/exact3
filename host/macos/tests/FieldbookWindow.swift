@@ -3,7 +3,13 @@ extension ExactMacAppDelegate {
     precondition(
       FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
         .first!.path.hasPrefix(ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!))
-    applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    let background = ProcessInfo.processInfo.arguments.contains("--exact-background")
+    if background {
+      applicationDidFinishLaunching(
+        Notification(name: NSApplication.didFinishLaunchingNotification))
+    } else {
+      NSApp.finishLaunching()
+    }
     guard let window, let host = sessionView else { preconditionFailure("missing window") }
     window.layoutIfNeeded()
     RunLoop.main.run(until: Date().addingTimeInterval(0.4))
@@ -15,19 +21,77 @@ extension ExactMacAppDelegate {
       guard let id = find(name) else { preconditionFailure("missing \(name)") }
       precondition(host.performAccessiblePress(id))
     }
-    func capture(_ name: String) {
+    func descendant<T: NSView>(_ type: T.Type, _ view: NSView) -> T? {
+      if let child = view as? T { return child }
+      for sub in view.subviews {
+        if let found = descendant(type, sub) { return found }
+      }
+      return nil
+    }
+    @discardableResult func checkGlass(_ clear: Bool) -> NSView {
       window.layoutIfNeeded()
-      let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
-      host.cacheDisplay(in: host.bounds, to: bitmap)
+      let toolbar = host.views[find("note-actions")!]!
+      let preview = host.views[find("preview-btn")!]!
+      if #available(macOS 26.0, *) {
+        guard let group = descendant(NSGlassEffectContainerView.self, toolbar),
+          group.spacing == 5, let content = group.contentView,
+          preview.isDescendant(of: content),
+          let glass = descendant(NSGlassEffectView.self, preview)
+        else { fatalError("Missing native glass group or preview") }
+        precondition(glass.frame.size == preview.bounds.size && glass.frame.height == 28)
+        precondition(glass.style == (clear ? .clear : .regular))
+        precondition(glass.cornerRadius == 14 && glass.tintColor == nil)
+        #if compiler(>=6.4)
+          if #available(macOS 27.0, *) { precondition(glass.effectIsInteractive) }
+        #endif
+        let delete = host.views[find("delete-btn")!]!
+        let tint = descendant(NSGlassEffectView.self, delete)?.tintColor
+        let expected: UInt32 = macViewIsDark(delete) ? 0x5A1F_2280 : 0xFCE8_E680
+        precondition(tint == packedNSColor(expected), "wrong glass tint")
+        return glass
+      }
+      return descendant(NSVisualEffectView.self, preview)!
+    }
+
+    func folders() -> NSSegmentedControl {
+      guard let node = find("note-folder"), let view = host.views[node],
+        let strip = descendant(NSSegmentedControl.self, view),
+        strip.accessibilityLabel() == "Note folder", strip.segmentCount == 4,
+        (0..<4).map({ strip.label(forSegment: $0) }) == ["Inbox", "Work", "Ideas", "Journal"]
+      else { fatalError("missing folder picker") }
+      return strip
+    }
+    func clickPreview() {
+      guard let button = host.views[find("preview-btn")!] as? SceneControlView else {
+        fatalError("missing preview button")
+      }
+      let pt = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+      guard let target = host.hitTest(host.superview?.convert(pt, from: nil) ?? pt),
+        target === button
+      else { fatalError("glass blocked the preview button") }
+      func mouse(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(
+          with: type, location: pt, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+      }
+      target.mouseDown(with: mouse(.leftMouseDown))
+      target.mouseUp(with: mouse(.leftMouseUp))
+    }
+    func capture(_ name: String, from view: NSView) {
+      view.window?.layoutIfNeeded()
+      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+      view.cacheDisplay(in: view.bounds, to: bitmap)
       try! bitmap.representation(using: .png, properties: [:])!.write(
         to: URL(fileURLWithPath: name + ".png"))
     }
+    func capture(_ name: String) { capture(name, from: host) }
     func focusField(_ name: String, spelling: Bool, quotes: Bool, dashes: Bool, replacements: Bool)
       -> NSTextView
     {
       guard let id = find(name), let field = host.views[id] as? SceneTextField,
-        window.makeFirstResponder(field), let active = field.activeEditor,
-        active === window.firstResponder
+        let owner = field.window, owner.makeFirstResponder(field), let active = field.activeEditor,
+        active === owner.firstResponder
       else { fatalError("could not focus \(name)") }
       guard active.isContinuousSpellCheckingEnabled == spelling,
         active.isAutomaticSpellingCorrectionEnabled == spelling,
@@ -37,17 +101,109 @@ extension ExactMacAppDelegate {
       else { fatalError("wrong typing settings before first input in \(name)") }
       return active
     }
+    func openPanel() -> NSPanel {
+      press("new-note-btn")
+      let dialogID = find("new-entry-sheet")!
+      let dialog = host.views[dialogID]!
+      guard let panel = dialog.window as? NSPanel else {
+        let material: ExactSceneMaterial? = host.snapshot?.row(dialogID, .material)
+        fatalError(
+          "New Note in \(String(describing: dialog.window)), material \(String(describing: material?.material)), open \(appOpenDialogsCount(host))"
+        )
+      }
+      precondition(panel !== window && panel.canBecomeKey, "panel cannot accept input")
+      precondition(!panel.isOpaque && panel.backgroundColor == .clear, "panel background")
+      precondition(panel.title == "New Note", "panel title: \(panel.title)")
+      precondition(dialog.frame == panel.contentView?.bounds, "panel layout")
+      precondition(appOpenDialogsCount(host) == 1)
+      if background {
+        precondition(!panel.isVisible)
+      } else {
+        until {
+          window.attachedSheet === panel && panel.sheetParent === window && panel.isKeyWindow
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+      }
+      panel.layoutIfNeeded()
+      if #available(macOS 26.0, *) {
+        guard let glass = descendant(NSGlassEffectView.self, dialog),
+          glass.style == .regular, glass.cornerRadius == 18, glass.bounds.size == dialog.bounds.size
+        else { fatalError("missing glass under New Note") }
+      }
+      guard let title = host.views[find("sheet-title-input")!] as? SceneTextField,
+        title.window === panel, title.activeEditor === panel.firstResponder,
+        host.activeFocusedMacNodeId() == title.nodeId
+      else { fatalError("title did not take focus in the panel") }
+      return panel
+    }
     if find("editor-body") == nil {
       capture("light")
-      press("new-note-btn")
+      let first = openPanel()
+      let parentResponder = window.firstResponder
+      func keyEvent(_ owner: NSWindow, _ code: UInt16, _ string: String) -> NSEvent {
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+          context: nil, characters: string, charactersIgnoringModifiers: string, isARepeat: false,
+          keyCode: code)!
+      }
+      guard let titleField = host.views[find("sheet-title-input")!] as? SceneTextField,
+        let folder = descendant(NSSegmentedControl.self, host.views[find("sheet-folder")!]!),
+        let tagsField = host.views[find("sheet-tags-input")!] as? SceneTextField
+      else { fatalError("missing panel fields") }
+      titleField.activeEditor?.keyDown(with: keyEvent(first, 48, "\t"))
+      precondition(titleField.nextKeyView === folder && folder.nextKeyView === tagsField)
+      precondition(
+        first.firstResponder === folder || first.firstResponder === tagsField.activeEditor)
+      host.focusMacNodeById(find("search-input")!, notifyEngine: false)
+      precondition(window.firstResponder === parentResponder, "focus leaked behind the panel")
+      first.sendEvent(keyEvent(first, 53, "\u{1b}"))
+      precondition(appOpenDialogsCount(host) == 0 && first.contentView?.subviews.isEmpty == true)
+      precondition(macInputWindow(host) === window && window.firstResponder === parentResponder)
+      let panel = openPanel()
+      precondition(panel !== first)
+      first.cancelOperation(nil)
+      precondition(macInputWindow(host) === panel, "late Escape closed the reopened panel")
       _ = focusField(
         "sheet-tags-input", spelling: false, quotes: true, dashes: false, replacements: false)
       guard let id = find("sheet-title-input") else { preconditionFailure("missing sheet") }
-      host.deliverFieldText(nodeId: id, value: "Tide pools at sunrise")
-      press("sheet-create")
+      host.focusMacNodeById(id, notifyEngine: true)
+      guard let title = host.views[id] as? SceneTextField, let editor = title.activeEditor,
+        editor === panel.firstResponder
+      else { fatalError("focus missed panel field") }
+      editor.insertText("Tide pools at sunrise", replacementRange: NSRange(location: 0, length: 0))
+      precondition(title.stringValue == "Tide pools at sunrise")
+      precondition(title.window === panel, "a revision detached the panel")
+      capture("panel", from: panel.contentView!)
+      guard let create = host.views[find("sheet-create")!] as? SceneControlView,
+        create.window === panel, create.accessibilityPerformPress()
+      else { fatalError("panel action has no session") }
+      precondition(appOpenDialogsCount(host) == 0 && panel.contentView?.subviews.isEmpty == true)
+      until { window.attachedSheet == nil && find("editor-title") != nil }
+      let savedTitle = host.views[find("editor-title")!] as! SceneTextField
+      precondition(savedTitle.stringValue == "Tide pools at sunrise", "title lost during save")
+      print("Glass panel opened, dismissed, reopened and saved")
+      if !background {
+        until { window.isKeyWindow && !panel.isVisible }
+        print("Sheet attachment and return to the parent window passed")
+        return
+      }
       RunLoop.main.run(until: Date().addingTimeInterval(0.5))
     }
     capture("note")
+    checkGlass(false)
+    let picker = folders()
+    precondition(picker.selectedSegment == 0)
+    guard let timer = descendant(NSSegmentedControl.self, host.views[find("timer-duration")!]!),
+      timer.accessibilityLabel() == "Timer duration", timer.segmentCount == 3,
+      timer.selectedSegment == 0, timer !== picker
+    else { fatalError("missing timer duration control") }
+    for (selection, display) in [(1, "05:00"), (2, "15:00"), (0, "25:00")] {
+      timer.selectedSegment = selection
+      precondition(timer.sendAction(timer.action, to: timer.target))
+      precondition(host.snapshot?.text(find("timer-display")!) == display)
+      precondition(timer.selectedSegment == selection && picker.selectedSegment == 0)
+    }
     for name in ["sidebar-size", "list-size"] {
       let range = host.views[find(name)!] as! SceneRangeView
       precondition(range.isHidden, "binding-only slider visible")
@@ -424,6 +580,9 @@ extension ExactMacAppDelegate {
     host.appearance = window.appearance
     host.refreshAllAppearances()
     capture("dark")
+    checkGlass(false)
+    precondition(folders() === picker && picker.frame.width <= picker.superview!.bounds.width)
+    precondition(timer.frame.width <= timer.superview!.bounds.width && timer.frame.width > 0)
     checkPicture(editor)
     let ink =
       editor.textStorage!.attribute(.foregroundColor, at: 2, effectiveRange: nil) as! NSColor
@@ -446,6 +605,27 @@ extension ExactMacAppDelegate {
       precondition(condition(), "worker never settled at \(line)")
     }
     until { macDraftReady(host) && !window.isDocumentEdited }
+    precondition(window.makeFirstResponder(picker))
+    precondition(picker.sendAction(picker.action, to: picker.target))
+    precondition(!window.isDocumentEdited, "choosing the current folder dirtied the note")
+    let nextFolder = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil,
+      characters: "\u{f703}", charactersIgnoringModifiers: "\u{f703}", isARepeat: false,
+      keyCode: 124)!
+    picker.keyDown(with: nextFolder)
+    until { picker.selectedSegment == 1 && window.isDocumentEdited }
+    precondition(host.activeFocusedMacNodeId() == find("assign-folder-work"))
+    precondition(host.views[find("assign-folder-work")!]!.isAccessibilitySelected())
+    picker.selectedSegment = 2
+    precondition(picker.sendAction(picker.action, to: picker.target))
+    until { host.views[find("assign-folder-ideas")!]!.isAccessibilitySelected() }
+    precondition(picker.selectedSegment == 2 && folders() === picker)
+    precondition(host.performKeyEquivalent(with: key("s", 1)))
+    until { macDraftReady(host) && !window.isDocumentEdited }
+    precondition(host.snapshot?.text(find("status-note")!) == "Ideas")
+    print("Folder selection followed the keyboard, action and save")
     let initial = workspace.tableWork
     host.deliverFieldText(nodeId: find("editor-title")!, value: "Cove at sunrise")
     let liveSave = saveCommands()[0]
@@ -476,21 +656,26 @@ extension ExactMacAppDelegate {
       host.snapshot?.text(returned) == annotated && reopened.textArea.string == compact
         && attachment(reopened.textArea) != nil,
       "lost Markdown on return")
+    precondition(folders().selectedSegment == 2, "lost folder on return to the note")
     let after = workspace.tableWork
     precondition(
       after.selections > before.selections && restored.selectedRow == other, "stale selection")
     precondition(
       after.reloads == before.reloads && after.pageReads == before.pageReads
         && after.rowReads == before.rowReads, "selection rebuilt the note list")
-    press("preview-btn")
+    let regular = checkGlass(false)
+    clickPreview()
     until { find("markdown-preview") != nil }
     let preview = (host.views[find("markdown-preview")!] as! SceneTextAreaScroll).textArea
     precondition(
       !preview.isEditable && preview.editSource == annotated && attachment(preview) != nil)
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     checkPicture(preview)
-    press("preview-btn")
+    precondition(checkGlass(true) === regular)
+    clickPreview()
     until { find("editor-body") != nil }
+    precondition(checkGlass(false) === regular)
+    print("Native toolbar glass passed")
     // Exercise the destructive acknowledgement with an isolated, real recovery file.
     until { macDraftReady(host) }
     host.deliverFieldText(nodeId: find("editor-body")!, value: "A draft to discard")
