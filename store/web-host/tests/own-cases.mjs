@@ -35,6 +35,10 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     const store = worker(seed);
     const put = at => store.send('commit', {bytes: batch(edits(at, 100, contents(3))), strict: true});
     try {
+      // The first commit must incur the pool step. Keep idle work and a stale
+      // allowance from consuming that step while the page queues the commits.
+      await store.call('rest');
+      await store.call('clock', {add: 0});
       await open(store, name);
       await store.call('pace');
       // A store just opened is charged from its first commit, so a call follows its reply.
