@@ -16,6 +16,10 @@ fn is_hex(s: &str) -> bool {
 /// the name with the plan's theme bound.
 pub fn colour<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
+    fixed_colour(p, row)
+}
+
+fn fixed_colour<'p>(p: &'p Plan, row: &exact_plan::ThemeRow) -> Option<&'p str> {
     let value = p.str(row.value);
     let literal = is_hex(value)
         || value
@@ -41,6 +45,14 @@ pub fn family<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
 /// literal (`px`, `rem`, `em`, `%`, or plain number, never `calc(...)` or another token).
 pub fn fixed_scalar<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
+    match row.kind {
+        1 | 2 => fixed_style(p, row),
+        _ => None,
+    }
+}
+
+/// Non-colour values shared by product admission and the baked choice table.
+pub(crate) fn fixed_style<'p>(p: &'p Plan, row: &exact_plan::ThemeRow) -> Option<&'p str> {
     if row.slices.len != 0 || !p.str(row.role).is_empty() {
         return None;
     }
@@ -63,16 +75,24 @@ pub fn fixed_scalar<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
             .ok()
             .filter(|n| n.is_finite())
             .map(|_| value),
+        // The style link parses the layers and light/dark inks at build time.
+        // The product needs the same choice key as the inline declaration.
+        3 if !value.is_empty() => Some(value),
         _ => None,
     }
 }
 
-/// Any fixed theme entry's literal value (colour, length, or number).
+/// A fixed colour, length, number or box shadow.
 pub fn fixed_literal<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
-    colour(p, name).or_else(|| fixed_scalar(p, name))
+    let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
+    if row.kind == 0 {
+        fixed_colour(p, row)
+    } else {
+        fixed_style(p, row)
+    }
 }
 
-/// A text colour, font family, or fixed scalar naming a fixed theme entry, as the entry's value.
+/// A text colour, font family, scalar or shadow naming a fixed theme entry, as the entry's value.
 pub fn themed(p: &Plan, field: Field, v: Value) -> Value {
     match field {
         Field::Style(StylePropId::COLOR, _) => match v.as_str().and_then(|name| colour(p, name)) {
