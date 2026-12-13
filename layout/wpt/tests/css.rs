@@ -14,6 +14,7 @@ pub fn space(c: char) -> bool {
 
 type Specificity = (usize, usize, usize);
 
+#[derive(Clone)]
 pub struct Selectors {
     normal: Vec<(Selector, Specificity)>,
     before: Vec<(Selector, Specificity)>,
@@ -94,6 +95,10 @@ impl Selectors {
 
     pub fn matches(&self, element: ElementRef<'_>) -> bool {
         self.specificity(element).is_some()
+    }
+
+    pub fn reads_attributes(&self) -> bool {
+        self.reads_attributes
     }
 
     fn specificity(&self, element: ElementRef<'_>) -> Option<Specificity> {
@@ -193,7 +198,7 @@ pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 
 impl Rule {
     pub fn reads_attributes(&self) -> bool {
-        self.0.reads_attributes
+        self.0.reads_attributes()
     }
 }
 

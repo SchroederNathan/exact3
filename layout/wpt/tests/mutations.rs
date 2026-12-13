@@ -1,8 +1,8 @@
 //! Bounded parser for declarative `support/style-change.js` scripts and
 //! straight-line `.style.<prop> = "..."` + `checkLayout(...)` mutation sequences.
 //!
-//! No arbitrary JavaScript execution is attempted: any unrecognized statement,
-//! loop, branch, or DOM call fails closed with `"script"`.
+//! Grid helpers can map literal records to expectations. Unrecognized
+//! statements, loops, branches and DOM calls fail closed with `"script"`.
 
 use crate::{
     css::{Rule, Selectors},
@@ -216,14 +216,18 @@ fn parse_multi_object(s: &str) -> Option<(MultiObj, &str)> {
     }
 }
 
-pub fn named_script(
+pub fn parse_script(
     source: &str,
-    entry: &str,
+    entry: Option<&str>,
     allow_style_change: bool,
     rules: &[Rule],
 ) -> Result<ParsedScript, String> {
-    if let Some(body) = extract_named_function(source, entry)? {
-        return parse_mutation_body(body, allow_style_change);
+    if let Some(name) = entry {
+        if let Some(body) = extract_named_function(source, name)? {
+            return parse_mutation_body(body, allow_style_change);
+        }
+    } else if !grid::starts_with_helper(source) {
+        return parse_mutation_body(source, allow_style_change);
     }
     // Grid updates change both style and data attributes. The checker and
     // cascade select on the original DOM throughout the transaction.
@@ -328,7 +332,7 @@ fn extract_named_function<'a>(source: &'a str, fn_name: &str) -> Result<Option<&
 
 /// Parse a bounded straight-line sequence of style mutations, forced layouts,
 /// `setAttribute`, `evaluateStyleChange`, `evaluateStyleChangeMultiple`, `checkLayout`, and `done()`.
-pub fn parse_mutation_body(source: &str, allow_style_change: bool) -> Result<ParsedScript, String> {
+fn parse_mutation_body(source: &str, allow_style_change: bool) -> Result<ParsedScript, String> {
     let mut body = skip_comments(source)?;
     let mut vars: BTreeMap<String, ElementRef> = BTreeMap::new();
     let mut obj_vars: BTreeMap<String, MultiObj> = BTreeMap::new();

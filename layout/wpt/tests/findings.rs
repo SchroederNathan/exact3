@@ -128,6 +128,76 @@ fn grid_template_line_moves_inside_an_unchanged_grid_box() {
 }
 
 #[test]
+fn grid_template_auto_repeat_rechecks_each_item_after_collapsing_tracks() {
+    let page = r#"<div id="board" style="display:grid;position:relative;width:60px">
+        <div id="a"></div><div id="b"></div></div>"#;
+    let script = r#"<script>
+        function tracks(id, columns) {
+            const board = document.getElementById(id);
+            board.style.gridTemplateColumns = columns;
+        }
+        function move(id, column) {
+            let child = document.getElementById(id);
+            child.style.gridColumn = column;
+        }
+        function observe(...items) {
+            for (let item of items) {
+                let box = document.getElementById(item.name);
+                box.setAttribute('data-offset-x', item.x);
+            }
+            checkLayout('#board', false);
+        }
+        move('b', '3');
+        tracks('board', 'repeat(auto-fill, 20px)');
+        observe({name:'a', x:'0'}, {name:'b', x:'40'});
+        tracks('board', 'repeat(auto-fit, 20px)');
+        observe({name:'a', x:'0'}, {name:'b', x:'20'});
+        done();
+        </script>"#;
+    let run = fixture(page, script, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (2, 4));
+    let stale = fixture(
+        page,
+        &script.replace("auto-fit", "auto-fill"),
+        crate::seeds::HARNESS,
+    );
+    assert!(matches!(stale.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-x" && d.got == "40"));
+    for (from, to) in [
+        ("name:'b'", "name:other.name"),
+        ("name:'b'", "other:'b'"),
+        ("of items", "of others"),
+        ("of items", "of items.slice(1)"),
+        ("item of items", "items of items"),
+        ("let box", "if (!item.x) continue; let box"),
+        ("let box", "let item"),
+        ("item.x);", "item.x); box.style.width = item.x;"),
+        ("gridColumn =", "opacity ="),
+        ("function tracks", "function done"),
+        ("move('b', '3');", "move('b');"),
+        ("'repeat(auto-fit, 20px)'", "getTracks()"),
+        ("checkLayout('#board', false)", "checkLayout('#board')"),
+        ("done();", "done(); done();"),
+        ("done();", "move('a', '1'); done();"),
+    ] {
+        refuse(page, &script.replace(from, to), "script");
+    }
+    refuse(
+        &format!(r#"{page}<div id="other"></div>"#),
+        &script.replace("#board", "#board, #other"),
+        "unchecked target",
+    );
+    let strict = script.replace("<script>", "<script>'use strict';");
+    refuse(page, &strict.replace("tracks(", "static("), "script");
+    // The other eight actions include both checks, one per record list.
+    let row = "{name:'a', x:'0'}, ";
+    let repeat = |count| script.replacen(row, &row.repeat(count), 1);
+    admit(page, &repeat(248));
+    refuse(page, &repeat(249), "script");
+}
+
+#[test]
 fn grid_auto_margins_follow_direct_and_inherited_font_size() {
     let page = format!(
         r#"{AHEM}<div id="grid" style="display:grid;position:relative;width:120px;height:80px;font:10px/1 Ahem">

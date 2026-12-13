@@ -141,13 +141,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   arrow. Exactly the last call completes the harness. Linked scripts, imports and handlers
   discovered outside these forms can enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
-- **Grid template changes.** A load handler may call a helper with literal
-  track lists, areas and records of expected item sizes and offsets. The
-  converter resolves targets by ID or the first element of a class. Each
-  checker call observes the grid after incremental layout, including new
-  positions for items placed by name. An empty area assignment can clear a
-  previous write if the original cascade had no area declaration. Both
-  browser documents run the original script. Refuse attribute selectors,
+- **Grid template changes.** A load handler or a script after the grids may
+  call helpers with literal templates, sizes, item placements and records of
+  expected sizes and offsets. A helper may set expectations for each record
+  in its argument list and then call `checkLayout` once. Targets are IDs or
+  the first element of a class. Every check reads the published positions
+  after incremental layout, including named lines and collapsed `auto-fit`
+  tracks. Clearing an area assignment requires an absent original declaration.
+  Both browser documents run the original script. Refuse attribute selectors,
   computed arguments, writes that replace an important declaration or change
   the calculation table, and sequences over 256 expanded actions.
   [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·

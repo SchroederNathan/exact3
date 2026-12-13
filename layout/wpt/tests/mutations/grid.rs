@@ -38,8 +38,9 @@ impl<'a> Input<'a> {
         // Keep the document, checker and completion callbacks unshadowed.
         const RESERVED: &str = "arguments await break case catch class const continue debugger \
             default delete do else enum eval export extends false finally for function if import \
-            in instanceof let new null return super switch this throw true try typeof var void \
-            while with yield document window checkLayout done setup __proto__";
+            implements in instanceof interface let new null package private protected public \
+            return static super switch this throw true try typeof var void while with yield \
+            document window checkLayout done setup __proto__";
         let name = self.word()?;
         (!RESERVED.split_ascii_whitespace().any(|word| word == name)).then_some(name)
     }
@@ -68,11 +69,23 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn target(&mut self) -> Option<ElementRef> {
+    fn binding(&mut self, params: &Params) -> Option<Binding<'a>> {
+        let index = *params.get(self.word()?)?;
+        Some(if self.eat(".") {
+            Binding::Field(index, self.word()?)
+        } else {
+            Binding::Argument(index)
+        })
+    }
+
+    fn target(&mut self, params: &Params) -> Option<Target<'a>> {
         if self.eat("document.getElementById(") {
-            let id = self.literal().filter(|id| !id.is_empty())?;
+            let id = match self.literal() {
+                Some(id) => Binding::Literal(id),
+                None => self.binding(params)?,
+            };
             self.expect(")")?;
-            return Some(ElementRef::Id(id.into()));
+            return Some(Target::Id(id));
         }
         self.expect("document.getElementsByClassName(")?;
         let class = self.literal()?;
@@ -80,177 +93,314 @@ impl<'a> Input<'a> {
             return None;
         }
         self.expect(")[0]")?;
-        Some(ElementRef::FirstClass(class.into()))
+        Some(Target::FirstClass(class))
     }
 }
+
+type Params<'a> = BTreeMap<&'a str, usize>;
 
 enum Argument<'a> {
     Text(&'a str),
     Record(BTreeMap<&'a str, &'a str>),
 }
 
+#[derive(Clone, Copy)]
+enum Binding<'a> {
+    Literal(&'a str),
+    Argument(usize),
+    Field(usize, &'a str),
+}
+
+impl<'a> Binding<'a> {
+    fn value(self, args: &[Argument<'a>]) -> Option<&'a str> {
+        match self {
+            Self::Literal(value) => Some(value),
+            Self::Argument(index) => match args.get(index)? {
+                Argument::Text(value) => Some(value),
+                _ => None,
+            },
+            Self::Field(index, key) => match args.get(index)? {
+                Argument::Record(fields) => fields.get(key).copied(),
+                _ => None,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    FirstClass(&'a str),
+    Id(Binding<'a>),
+}
+
+impl<'a> Target<'a> {
+    fn resolve(self, args: &[Argument<'a>]) -> Option<ElementRef> {
+        Some(match self {
+            Self::FirstClass(class) => ElementRef::FirstClass(class.into()),
+            Self::Id(id) => ElementRef::Id(id.value(args).filter(|id| !id.is_empty())?.into()),
+        })
+    }
+}
+
 enum Write<'a> {
-    Track(ElementRef, String, usize),
-    Expect(ElementRef, &'a str, usize, &'a str),
+    Style(Target<'a>, String, Binding<'a>),
+    Expect(Target<'a>, &'a str, Binding<'a>),
+}
+
+enum Arguments {
+    Fixed(usize),
+    Records,
 }
 
 struct Helper<'a> {
-    arity: usize,
+    arguments: Arguments,
     writes: Vec<Write<'a>>,
-    selector: &'a str,
+    selector: Option<Selectors>,
+}
+
+impl<'a> Helper<'a> {
+    fn bind(&self, args: &[Argument<'a>], actions: &mut Vec<ScriptAction>) -> Option<()> {
+        if actions.len() + self.writes.len() > MAX_ACTIONS {
+            return None;
+        }
+        for write in &self.writes {
+            actions.push(match write {
+                Write::Style(target, prop, value) => ScriptAction::SetStyle {
+                    target: target.resolve(args)?,
+                    prop: prop.clone(),
+                    value: value.value(args)?.into(),
+                },
+                Write::Expect(target, attr, value) => ScriptAction::SetDataAttr {
+                    target: target.resolve(args)?,
+                    attr: (*attr).into(),
+                    value: value.value(args)?.into(),
+                },
+            });
+        }
+        Some(())
+    }
+
+    fn call(&self, input: &mut Input<'a>, actions: &mut Vec<ScriptAction>) -> Option<()> {
+        input.expect("(")?;
+        match self.arguments {
+            Arguments::Fixed(count) => {
+                let mut args = Vec::with_capacity(count);
+                for index in 0..count {
+                    if index > 0 {
+                        input.expect(",")?;
+                    }
+                    args.push(input.argument()?);
+                }
+                self.bind(&args, actions)?;
+            }
+            Arguments::Records => loop {
+                self.bind(&[input.argument()?], actions)?;
+                if !input.eat(",") {
+                    break;
+                }
+            },
+        }
+        input.expect(")")?;
+        input.expect(";")?;
+        if let Some(selector) = &self.selector {
+            if actions.len() == MAX_ACTIONS {
+                return None;
+            }
+            actions.push(ScriptAction::Check {
+                selectors: selector.clone(),
+                done: false,
+            });
+        }
+        Some(())
+    }
 }
 
 impl<'a> Input<'a> {
-    fn helper(&mut self) -> Option<Helper<'a>> {
-        let mut params = BTreeMap::new();
-        loop {
-            if params.insert(self.name()?, params.len()).is_some() {
+    fn checker(&mut self) -> Option<Selectors> {
+        self.expect("(")?;
+        let selector = Selectors::parse(self.literal()?).ok()?;
+        self.expect(",")?;
+        self.expect("false")?;
+        self.expect(")")?;
+        self.expect(";")?;
+        self.expect("}")?;
+        (!selector.reads_attributes()).then_some(selector)
+    }
+
+    fn write(&mut self, target: Target<'a>, params: &Params, records: bool) -> Option<Write<'a>> {
+        if !records && self.eat(".style.") {
+            let prop = self.word()?;
+            if !matches!(
+                prop,
+                "gridTemplateRows"
+                    | "gridTemplateColumns"
+                    | "gridTemplateAreas"
+                    | "gridRow"
+                    | "gridColumn"
+                    | "width"
+                    | "height"
+            ) {
                 return None;
             }
-            if self.eat(")") {
-                break;
-            }
-            self.expect(",")?;
+            self.expect("=")?;
+            let value = Binding::Argument(*params.get(self.word()?)?);
+            return Some(Write::Style(target, super::camel_to_kebab(prop)?, value));
         }
-        self.expect("{")?;
-        let mut targets = BTreeMap::new();
-        let mut writes = Vec::new();
-        loop {
-            let lhs = self.word()?;
-            if lhs == "checkLayout" {
-                self.expect("(")?;
-                let selector = self.literal()?;
-                if selector.contains('[') || !writes.iter().any(|w| matches!(w, Write::Track(..))) {
+        self.expect(".setAttribute(")?;
+        let attr = self.literal()?;
+        if !matches!(
+            attr,
+            "data-expected-width" | "data-expected-height" | "data-offset-x" | "data-offset-y"
+        ) {
+            return None;
+        }
+        self.expect(",")?;
+        let value = self.binding(params)?;
+        if !matches!(value, Binding::Field(..)) {
+            return None;
+        }
+        self.expect(")")?;
+        Some(Write::Expect(target, attr, value))
+    }
+
+    fn parameters(&mut self) -> Option<(Params<'a>, Option<&'a str>)> {
+        self.expect("(")?;
+        let mut params = Params::new();
+        let list = if self.eat("...") {
+            // The rest parameter can only supply a flat list of expectations.
+            // Each record is bound separately, followed by one check for the list.
+            let list = self.name()?;
+            self.expect(")")?;
+            self.expect("{")?;
+            if self.word()? != "for" {
+                return None;
+            }
+            self.expect("(")?;
+            if !matches!(self.word()?, "let" | "const") {
+                return None;
+            }
+            let item = self.name()?;
+            if item == list || self.word()? != "of" || self.word()? != list {
+                return None;
+            }
+            params.insert(item, 0);
+            self.expect(")")?;
+            Some(list)
+        } else {
+            loop {
+                if params.len() == MAX_ACTIONS
+                    || params.insert(self.name()?, params.len()).is_some()
+                {
                     return None;
                 }
+                if self.eat(")") {
+                    break;
+                }
                 self.expect(",")?;
-                self.expect("false")?;
-                self.expect(")")?;
-                self.expect(";")?;
-                self.expect("}")?;
-                return Some(Helper {
-                    arity: params.len(),
-                    writes,
-                    selector,
-                });
+            }
+            None
+        };
+        self.expect("{")?;
+        Some((params, list))
+    }
+
+    fn helper(&mut self) -> Option<Helper<'a>> {
+        let (params, list) = self.parameters()?;
+        let mut targets = BTreeMap::new();
+        let mut writes = Vec::new();
+        let selector = loop {
+            if self.eat("}") {
+                if list.is_none() {
+                    break None;
+                }
+                if self.word()? != "checkLayout" {
+                    return None;
+                }
+                break Some(self.checker()?);
+            }
+            let lhs = self.word()?;
+            if lhs == "checkLayout" && list.is_none() {
+                break Some(self.checker()?);
             }
             if matches!(lhs, "let" | "const" | "var") {
                 let name = self.name()?;
                 self.expect("=")?;
-                if params.contains_key(name) || targets.insert(name, self.target()?).is_some() {
+                if Some(name) == list
+                    || params.contains_key(name)
+                    || targets.insert(name, self.target(&params)?).is_some()
+                {
                     return None;
                 }
             } else {
                 if writes.len() == MAX_ACTIONS {
                     return None;
                 }
-                let target = targets.get(lhs)?.clone();
-                if self.eat(".style.") {
-                    let prop = self.word()?;
-                    if !matches!(
-                        prop,
-                        "gridTemplateRows" | "gridTemplateColumns" | "gridTemplateAreas"
-                    ) {
-                        return None;
-                    }
-                    self.expect("=")?;
-                    writes.push(Write::Track(
-                        target,
-                        super::camel_to_kebab(prop)?,
-                        *params.get(self.word()?)?,
-                    ));
-                } else {
-                    self.expect(".setAttribute(")?;
-                    let attr = self.literal()?;
-                    if !matches!(
-                        attr,
-                        "data-expected-width"
-                            | "data-expected-height"
-                            | "data-offset-x"
-                            | "data-offset-y"
-                    ) {
-                        return None;
-                    }
-                    self.expect(",")?;
-                    let index = *params.get(self.word()?)?;
-                    self.expect(".")?;
-                    writes.push(Write::Expect(target, attr, index, self.word()?));
-                    self.expect(")")?;
-                }
+                writes.push(self.write(*targets.get(lhs)?, &params, list.is_some())?);
             }
             self.expect(";")?;
+        };
+        if writes.is_empty() {
+            return None;
         }
+        Some(Helper {
+            arguments: if list.is_some() {
+                Arguments::Records
+            } else {
+                Arguments::Fixed(params.len())
+            },
+            writes,
+            selector,
+        })
     }
 }
 
-pub(super) fn parse(source: &str, entry: &str) -> Option<ParsedScript> {
+pub(super) fn starts_with_helper(source: &str) -> bool {
+    Input(source).word() == Some("function")
+}
+
+pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
     let mut input = Input(source);
-    (input.word()? == "function").then_some(())?;
-    let helper_name = input.name()?;
-    input.expect("(")?;
-    let helper = input.helper()?;
-    (input.word()? == "function").then_some(())?;
-    if input.name()? != entry || helper_name == entry {
-        return None;
-    }
-    input.expect("()")?;
-    input.expect("{")?;
-    let mut actions = Vec::new();
-    loop {
-        let name = input.word()?;
-        if name == "done" {
-            input.expect("()")?;
-            input.expect(";")?;
-            input.expect("}")?;
-            break;
+    let mut helpers = BTreeMap::new();
+    let mut call = loop {
+        let word = input.word()?;
+        if word != "function" {
+            if entry.is_some() {
+                return None;
+            }
+            break word;
         }
-        if name != helper_name || actions.len() + helper.writes.len() + 1 > MAX_ACTIONS {
+        let name = input.name()?;
+        if Some(name) == entry {
+            input.expect("()")?;
+            input.expect("{")?;
+            break input.word()?;
+        }
+        if helpers.len() == MAX_ACTIONS || helpers.insert(name, input.helper()?).is_some() {
             return None;
         }
-        input.expect("(")?;
-        let mut args = Vec::new();
-        for index in 0..helper.arity {
-            if index > 0 {
-                input.expect(",")?;
-            }
-            args.push(input.argument()?);
-        }
-        input.expect(")")?;
-        input.expect(";")?;
-        for write in &helper.writes {
-            actions.push(match write {
-                Write::Track(target, prop, i) => {
-                    let Argument::Text(value) = args[*i] else {
-                        return None;
-                    };
-                    ScriptAction::SetStyle {
-                        target: target.clone(),
-                        prop: prop.clone(),
-                        value: value.into(),
-                    }
-                }
-                Write::Expect(target, attr, i, key) => {
-                    let Argument::Record(fields) = &args[*i] else {
-                        return None;
-                    };
-                    ScriptAction::SetDataAttr {
-                        target: target.clone(),
-                        attr: (*attr).into(),
-                        value: (*fields.get(key)?).into(),
-                    }
-                }
-            });
-        }
-        actions.push(ScriptAction::Check {
-            selectors: Selectors::parse(helper.selector).ok()?,
-            done: false,
-        });
+    };
+    let mut actions = Vec::new();
+    while call != "done" {
+        helpers.get(call)?.call(&mut input, &mut actions)?;
+        call = input.word()?;
     }
-    skip_comments(input.0)
-        .ok()?
-        .is_empty()
-        .then_some(ParsedScript {
-            actions,
-            has_done_call: true,
+    input.expect("()")?;
+    input.expect(";")?;
+    if entry.is_some() {
+        input.expect("}")?;
+    }
+    if !skip_comments(input.0).ok()?.is_empty()
+        || !matches!(actions.last(), Some(ScriptAction::Check { .. }))
+        || !actions.iter().any(|action| {
+            matches!(action,
+                ScriptAction::SetStyle { prop, .. } if prop.starts_with("grid-template-")
+            )
         })
+    {
+        return None;
+    }
+    Some(ParsedScript {
+        actions,
+        has_done_call: true,
+    })
 }
