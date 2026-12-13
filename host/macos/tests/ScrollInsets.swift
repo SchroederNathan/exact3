@@ -61,6 +61,9 @@ func queryAppScrollQuiet(
   hi = .infinity
   return true
 }
+func appListRowCount(_ raw: UnsafeMutableRawPointer, _ id: UInt32) -> Int {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().rowCount
+}
 func setAppScrollInteractive(_ raw: UnsafeMutableRawPointer, _ active: Bool) {}
 func postAppNativeEvent(
   _ raw: UnsafeMutableRawPointer, _ target: ExactSceneTarget,
@@ -68,7 +71,7 @@ func postAppNativeEvent(
 ) -> Bool { false }
 func postAppScrolled(
   _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
-  _ target: inout ExactSceneTarget, _ offset: Double, _ completed: Bool
+  _ target: inout ExactSceneTarget, _ offset: Double, _ maximum: Double, _ completed: Bool
 ) -> Bool {
   let host = Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue()
   if target.node == 5 || target.node == 8 { host.changes.append(offset) }
@@ -80,6 +83,7 @@ struct AppEditorIdle {
   mutating func activity() { inputs += 1 }
 }
 final class SessionView {
+  var rowCount = 0
   var editorIdle = AppEditorIdle()
   let rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
@@ -142,8 +146,53 @@ func snapMacScrollTarget(_ host: SessionView, _ id: UInt32, _ view: NSView, _ po
     "transfer failed at \(heading.frame.minY)")
 }
 
+@MainActor func checkMeasuredListEnd() {
+  let host = SessionView()
+  let list = SceneScrollView(nodeId: 8, frame: NSMakeRect(0, 0, 320, 200))
+  list.host = host
+  host.views[8] = list
+  func grow(_ height: CGFloat) { list.updateExtent(CGSize(width: 320, height: height)) }
+  func move(_ offset: CGFloat) { list.contentView.scrollToPosition(CGPoint(x: 0, y: offset)) }
+  host.rowCount = 80
+  grow(800)
+  move(600)
+  grow(950)
+  precondition(list.mainAxis().offset == 750, "jump stopped at the estimated end")
+  host.rowCount += 10
+  grow(1100)
+  precondition(list.mainAxis().offset == 750, "appending rows moved the reader")
+  grow(1200)
+  precondition(list.mainAxis().offset == 750, "late measurement overrode a reversal")
+  enum Change { case none, reverse, append, replace }
+  for change in [Change.none, .reverse, .append, .replace] {
+    let start = list.mainAxis().maximum
+    list.isLiveScrolling = true
+    move(start)
+    grow(start + 400)
+    precondition(list.mainAxis().offset == start, "measurement moved a live clip")
+    let expected: CGFloat
+    switch change {
+    case .none:
+      expected = start + 200
+    case .reverse:
+      move(start - 10)
+      expected = start - 10
+    case .append:
+      host.rowCount += 10
+      grow(start + 600)
+      expected = start
+    case .replace:
+      host.snapshot?.generation += 1
+      expected = start
+    }
+    list.finishScrollSettle()
+    precondition(list.mainAxis().offset == expected, "wrong position after \(change)")
+  }
+}
+
 MainActor.assumeIsolated {
   NSApplication.shared.setActivationPolicy(.accessory)
+  checkMeasuredListEnd()
   let frame = NSMakeRect(100, 100, 600, 400)
   let window = NSWindow(
     contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView],
@@ -299,6 +348,89 @@ MainActor.assumeIsolated {
   }
   host.flushMacScrollReports()
   precondition(host.ends.isEmpty, "title bar credit is not a user scroll")
+  do {
+    // Allow a live pull beyond the resting limit without synthesizing wheel events.
+    final class ElasticClip: NSClipView {
+      override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect { proposedBounds }
+    }
+    let pane = SceneScrollView(nodeId: 31, frame: root.bounds)
+    pane.contentView = ElasticClip(frame: pane.bounds)
+    pane.documentView = pane.flippedDoc
+    root.addSubview(pane)
+    pane.updateExtent(CGSize(width: 600, height: 1200))
+    root.additionalSafeAreaInsets = NSEdgeInsets(top: 16, left: 0, bottom: 0, right: 0)
+    root.layoutSubtreeIfNeeded()
+    let limit = NSEdgeInsets(top: bar + 16, left: 0, bottom: 0, right: 0)
+    let minimum = NSEdgeInsets(top: 140, left: 0, bottom: 0, right: 0)
+    pane.setNavigationInsets(primary: true, creditLimit: limit, padding: minimum)
+    root.layoutSubtreeIfNeeded()
+    precondition(pane.scrollerInsets.top == bar + 16 && pane.contentInsets.top == 0)
+    pane.isLiveScrolling = true
+    pane.contentView.scroll(to: CGPoint(x: 0, y: -24))
+    precondition(pane.contentView.bounds.minY == -24, "missing elastic pull")
+    root.additionalSafeAreaInsets = NSEdgeInsets()
+    root.layoutSubtreeIfNeeded()
+    precondition(pane.scrollerInsets.top == bar && pane.contentInsets.top == 0)
+    precondition(pane.contentView.bounds.minY == -24, "indicator change stopped elastic pull")
+    pane.removeFromSuperview()
+  }
+  // A new credit and a larger document can leave the clip inset unchanged.
+  let fixed = NSEdgeInsets(top: 140, left: 0, bottom: 0, right: 0)
+  root.additionalSafeAreaInsets = NSEdgeInsets(top: 16, left: 0, bottom: 0, right: 0)
+  root.layoutSubtreeIfNeeded()
+  scroll.setNavigationInsets(
+    primary: true, creditLimit: NSEdgeInsets(top: bar + 16, left: 0, bottom: 0, right: 0),
+    padding: fixed)
+  root.layoutSubtreeIfNeeded()
+  let oldEnd = scroll.mainAxis().maximum
+  scroll.contentView.scrollToPosition(CGPoint(x: 0, y: oldEnd))
+  root.additionalSafeAreaInsets = NSEdgeInsets()
+  root.layoutSubtreeIfNeeded()
+  precondition(scroll.mainAxis().offset == oldEnd && scroll.contentInsets.top == 0)
+  scroll.updateExtent(CGSize(width: 600, height: 1400))
+  scroll.setNavigationInsets(
+    primary: true, creditLimit: NSEdgeInsets(top: bar, left: 0, bottom: 0, right: 0),
+    padding: fixed)
+  root.layoutSubtreeIfNeeded()
+  precondition(scroll.mainAxis().maximum == oldEnd + 200)
+  precondition(scroll.mainAxis().offset == oldEnd + 200, "credit change lost the new end")
+  scroll.updateExtent(CGSize(width: 600, height: 1200))
+  scroll.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
+  root.layoutSubtreeIfNeeded()
+  // AppKit can lay out the window after placement and before the new
+  // navigation credit. Both changes must keep the same document point.
+  do {
+    let pane = SceneScrollView(nodeId: 32, frame: root.bounds)
+    root.addSubview(pane)
+    pane.updateExtent(CGSize(width: 1200, height: 1200))
+    let padding = NSEdgeInsets(top: 140, left: 80, bottom: 0, right: 0)
+    pane.setNavigationInsets(
+      primary: true, creditLimit: NSEdgeInsets(top: bar, left: 0, bottom: 0, right: 0),
+      padding: padding)
+    root.layoutSubtreeIfNeeded()
+    pane.contentView.scroll(to: CGPoint(x: 180, y: 300))
+    let point = CGPoint(x: 240, y: 400)
+    let anchor = pane.flippedDoc.convert(point, to: nil)
+    let changes: [(CGFloat, CGFloat)] = [(16, 16), (0, 0), (16, 8), (0, 0)]
+    for (delta, paid) in changes {
+      pane.updateExtent(CGSize(width: 1200 + delta, height: 1200 + delta))
+      root.additionalSafeAreaInsets = NSEdgeInsets(top: delta, left: delta / 2, bottom: 0, right: 0)
+      root.layoutSubtreeIfNeeded()
+      precondition(pane.contentView.contentInsets.top == delta)
+      precondition(pane.contentView.contentInsets.left == delta / 2)
+      precondition(pane.flippedDoc.convert(point, to: nil) == anchor, "layout moved the reader")
+      pane.setNavigationInsets(
+        primary: true,
+        creditLimit: NSEdgeInsets(top: bar + paid, left: paid / 2, bottom: 0, right: 0),
+        padding: padding)
+      root.layoutSubtreeIfNeeded()
+      let actual = pane.flippedDoc.convert(point, to: nil)
+      precondition(pane.contentView.contentInsets.top == delta - paid)
+      precondition(pane.contentView.contentInsets.left == (delta - paid) / 2)
+      precondition(actual == anchor, "settled credit moved the reader from \(anchor) to \(actual)")
+    }
+    pane.removeFromSuperview()
+  }
   for distance: CGFloat in [20, 0] {
     let unpadded = CGSize(width: 600, height: 1200)
     let padded = CGSize(width: 600, height: 1232)

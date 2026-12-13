@@ -104,20 +104,23 @@ fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() 
     assert!(!list.contains("func resetRecycledHover("));
     assert!(!list.contains("func resetRecycledLabel("));
     assert!(!list.contains("func clearAttributedForTypography("));
-    assert!(!list.contains("Field("), "a field row is never paired");
+    let input_stub = "func resetRecycledInput(_ id: UInt32, _ view: UIView) {}";
+    assert!(list.contains(input_stub));
     assert!(!list.contains("clearImageLoadFailure"));
 
-    let mut list_typo = String::new();
+    let mut list_with_fields_and_typography = String::new();
     SwiftHooks {
         row_recycle: true,
         typography: true,
+        field: true,
         ..SwiftHooks::default()
     }
-    .emit(&mut list_typo);
-    assert!(list_typo.contains(
+    .emit(&mut list_with_fields_and_typography);
+    assert!(!list_with_fields_and_typography.contains("func resetRecycledInput("));
+    assert!(list_with_fields_and_typography.contains(
         "func clearAttributedForTypography(_ view: SessionView, _ label: UILabel) { view.clearAttributedWithoutKernScan(label) }"
     ));
-    assert!(list_typo.contains(
+    assert!(list_with_fields_and_typography.contains(
         "func resetRecycledLabel(_ view: SessionView, _ child: UIView) { view.resetRecycledTypography(child) }"
     ));
 }
@@ -652,6 +655,30 @@ component App
             "{attribute}"
         );
         assert_eq!(out.contains("keepsViewportHeight"), keeps, "{attribute}");
+    }
+}
+
+#[test]
+fn window_padding_refreshes_for_viewport_samples_without_a_controller_report() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation/window_padding.contract"
+    ))
+    .unwrap();
+    let policy = super::owner_policy(&plan);
+    assert!(policy.inset_padding && !policy.enabled && !policy.dynamic_inset_padding);
+    for (scroll, viewport) in [(true, true), (false, true), (true, false)] {
+        let mut out = String::new();
+        SwiftHooks {
+            owner: policy,
+            viewport,
+            scroll,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(out.contains("func refreshScrollTerms("), scroll && viewport);
+        assert!(!out.contains("refreshUnpublishedPadding"));
+        assert!(!out.contains("exact_session_scroll_terms"));
+        assert!(!out.contains("scheduleOwnerReport"));
     }
 }
 
