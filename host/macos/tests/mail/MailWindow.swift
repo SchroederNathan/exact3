@@ -133,7 +133,12 @@ extension ExactMacAppDelegate {
       if label == "tab_rows", let first = awaitRow {
         for index in first..<(first + required) {
           let children = host.snapshot!.children(find("thread-\(index)")!)
-          let subject = host.views[children[2]] as! SceneTextView
+          let avatar = host.views[children[1]] as! SceneImageView
+          let sender = host.views[children[2]] as! SceneTextView
+          precondition(avatar.accessibilityLabel() == sender.accessibilityLabel())
+          precondition(avatar.nodeId == find("avatar-\(index)"))
+          precondition(avatar.layer?.sublayers?.first?.contents != nil)
+          let subject = host.views[children[3]] as! SceneTextView
           precondition(subject.accessibilityLabel()?.hasSuffix(" #\(index)") == true)
         }
       }
@@ -143,6 +148,14 @@ extension ExactMacAppDelegate {
       key("escape", "\u{1b}", 53)
       expect("mode", "list")
     }
+    until("40 by 20 natural image and first sender bitmap") {
+      guard let id = find("natural"), let natural = host.snapshot?.node(id),
+        let avatar = find("avatar-0"), let view = host.views[avatar] as? SceneImageView
+      else { return false }
+      return natural.width == 40 && natural.height == 20 && view.bounds.width == 24
+        && view.layer?.sublayers?.first?.contents != nil && !macImagesPending(host)
+    }
+    print("Checked natural image size and sender bitmap")
     key("first_j", "j", 38)
     expect("cursor", "Thread 1")
     let usable =
@@ -161,9 +174,9 @@ extension ExactMacAppDelegate {
     }
     if macCoreOffMain {
       precondition(labelImage(0, 0) === labelImage(1, 0), "duplicate checkbox bitmap")
-      precondition(labelImage(1, 1) === labelImage(11, 1), "duplicate sender bitmap")
-      precondition(labelImage(1, 1) !== labelImage(6, 1), "different weights shared a bitmap")
-      precondition(labelImage(1, 1) !== labelImage(2, 1), "different senders shared a bitmap")
+      precondition(labelImage(1, 2) === labelImage(11, 2), "duplicate sender bitmap")
+      precondition(labelImage(1, 2) !== labelImage(6, 2), "different weights shared a bitmap")
+      precondition(labelImage(1, 2) !== labelImage(2, 2), "different senders shared a bitmap")
     }
     for cycle in 0..<24 {
       key("x", "x", 7)
@@ -545,6 +558,36 @@ extension ExactMacAppDelegate {
       }
       until("burst " + direction) { text("cursor") == "Thread \(row)" }
     }
+    func showHelp() -> NSPanel {
+      precondition(host.performAccessiblePress(find("help")!))
+      until("acknowledged showModal") { appOpenDialogsCount(host) == 1 }
+      let panel = host.views[find("shortcuts")!]!.window as! NSPanel
+      precondition(panel.title == "Keyboard Shortcuts" && panel.canBecomeKey)
+      if visible { until("attached help panel") { panel.sheetParent === window } }
+      return panel
+    }
+    let help = showHelp()
+    help.cancelOperation(nil)
+    until("preventDefault") { text("hint") == "Press Escape to dismiss" }
+    precondition(appOpenDialogsCount(host) == 1 && macInputWindow(host) === help)
+    help.cancelOperation(nil)
+    until("close without a cancel edit") {
+      appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 1"
+    }
+    let reopened = showHelp()
+    help.cancelOperation(nil)
+    if macCoreOffMain {
+      let node = find("shortcuts")!
+      let dialogs = host.dialogHostStorage as! MacDialogHost
+      dialogs.resolveClose(
+        node, request: 2, generation: host.snapshot!.node(node)!.generation, allowed: true)
+    }
+    precondition(macInputWindow(host) === reopened && reopened !== help)
+    precondition(host.performAccessiblePress(find("done-help")!))
+    until("acknowledged close") {
+      appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 2"
+    }
+    print("Checked dialog commands, cancel veto, dismissal and reopen on the mail window")
     // A layout may produce different characters at the same physical key position.
     // Check this after the cold shortcut measurement to avoid initializing keyboard services.
     let chords: [(String, String, NSEvent.ModifierFlags, String)] = [
