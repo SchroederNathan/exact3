@@ -489,7 +489,21 @@ in `app.json` to keep Core on main. Setting it to `true` preserves the
 capability checks in `host/macos/src/select.rs`. Development builds,
 prebuilt hosts, signed update plans and plans requiring direct session
 access keep Core on main. Examples include network transport, routing,
-embedded web content, custom fonts and scroll or reach handlers.
+custom fonts and scroll or reach handlers.
+
+A virtualized inbox can display local HTML messages in a WebKit reader.
+The worker selects the document for the displayed frame and receives
+height observations. AppKit retains the guest across unrelated list
+updates and window resizes (LLP 1253.002 D2, D3).
+
+A hover handler can run on the same worker as a virtualized list. From
+one AppKit hit, the nearest enabled ancestor or hit view with a hover
+handler owns the transition. A button inside that row can take clicks and
+set the hand cursor without hiding the row action. Post leave and enter
+against one displayed revision, then take the next one. During live
+scrolling clear the old target before recycling and wait until settlement
+to hit-test for a new hover target. The mail test moves onto Archive,
+crosses into a sibling row and scrolls that row out of view and back.
 
 Raster images, system symbols and SVG can appear in a worker list. AppKit
 clears the old bitmap on a source change. It batches natural sizes at the
@@ -505,6 +519,12 @@ An unchanged batch makes no layout turn.
 The mail fixture uses a bundled 40 by 20 bitmap at its natural size in the
 header and cropped to a circle in each row. The mailbox switch checks the
 recycled views against the displayed senders.
+
+A list can use `focus`, `blur` and `setScheme` on the worker (LLP 1258.001 D3).
+The mail test opens the palette with Command-K and search with slash.
+It waits for the new input to own the window's field editor and inserts
+the first character. It then blurs and refocuses the mounted input while
+changing the window appearance, keeping the typed query.
 
 A supported list can include dialogs. The mail test opens a glass keyboard
 shortcuts panel, vetoes the first dismissal, allows the second without an
