@@ -1482,7 +1482,7 @@ fn build_at(
 
 #[path = "../../transport/build.rs"]
 mod transport;
-pub use transport::byte_specimens;
+pub use transport::{byte_specimens, carrier_bindings};
 
 #[cfg(test)]
 #[path = "launch_link_tests.rs"]
