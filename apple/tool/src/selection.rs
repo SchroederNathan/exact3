@@ -1224,6 +1224,31 @@ fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })
 }
+pub fn autofocus(plan: &exact_plan::Plan) -> bool {
+    native_property(plan, &[PropId::Autofocus])
+}
+
+pub(crate) fn header_search(plan: &exact_plan::Plan) -> bool {
+    plan.router.is_some()
+        && plan.nodes.iter().any(|node| {
+            node.node_type == NodeType::TextInput as u8
+                && node.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == PropId::Type as u16
+                        && literal_string(plan, b.expr).is_none_or(|value| value == "search")
+                })
+                && ancestor_nodes(plan, node.parent, node.arm).any(|parent| {
+                    plan.node(parent).bindings.iter().any(|id| {
+                        let b = plan.binding(id);
+                        b.kind == exact_plan::BindingKind::Prop
+                            && b.id == PropId::SemanticTag as u16
+                            && literal_string(plan, b.expr) == Some("header")
+                    })
+                })
+        })
+}
+
 pub fn navigation_chrome(plan: &exact_plan::Plan) -> bool {
     plan.router.is_some()
         && (native_property(
@@ -1245,11 +1270,17 @@ pub fn viewport(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::ViewportFit])
 }
 
+pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
+    plan.handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Keyboardgeometrychange)
+}
+
 /// Opt-in foldable posture & layout-region sampling selection (`LLP 1245.000` S1, `P9`).
 ///
 /// Select sampling for split routes, viewport fields and styles that read fold geometry.
 pub fn fold_env(plan: &exact_plan::Plan) -> bool {
-    if !plan.route_splits.is_empty() {
+    if !plan.route_splits.is_empty() || keyboard_geometry(plan) {
         return true;
     }
     let reads_viewport_fold = plan.resources.iter().any(|res| {

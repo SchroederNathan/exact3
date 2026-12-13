@@ -25,6 +25,7 @@ class SceneBoxView: NSView {
   var isHoveringNode: Bool = false
   var listensHover: Bool = false
   var listensKey: Bool = false
+  var listensContextMenu = false
   var hitSlop: NSEdgeInsets = NSEdgeInsets()
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
@@ -70,6 +71,7 @@ class SceneBoxView: NSView {
     isHoveringNode = false
     listensHover = false
     listensKey = false
+    listensContextMenu = false
     hitSlop = NSEdgeInsets()
     lastAxHash = 0
     axRole = .group
@@ -526,7 +528,7 @@ class SceneBoxView: NSView {
     // CSS `pointer-events: none` skips this view itself while still allowing descendants
     // with `pointer-events: auto` to receive hits (`apps/apple-appearance`).
     if !maskClipped && (!(layer?.masksToBounds ?? false) || bounds.contains(local)) {
-      let kids = subviews
+      let kids = (macGlassContent(self) ?? self).subviews
       if kids.count > 1 && kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
         let ordered = kids.enumerated().sorted { a, b in
           let za = a.element.layer?.zPosition ?? 0
@@ -543,7 +545,7 @@ class SceneBoxView: NSView {
       }
     }
     guard !maskClipped, !pointerEventsNone, expandedHitBounds.contains(local),
-      isPressable || listensHover, !isDisabled
+      isPressable || listensHover || (listensContextMenu && appContextClick(self)), !isDisabled
     else { return nil }
     return self
   }
