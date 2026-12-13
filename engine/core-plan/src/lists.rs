@@ -253,13 +253,30 @@ fn single_row_template(p: &Plan, port: NodesId) -> Result<(ArmsId, NodesId), &'s
     Ok((arm, NodesId(index as u32)))
 }
 
-fn positive_grid_length(v: &Value) -> bool {
+fn positive_layout_length(v: &Value) -> bool {
     v.as_number()
         .or_else(|| crate::computed::parse_css_number_open(v.as_str()?.strip_suffix("px")?))
         .is_some_and(|n| {
             let units = n * 64.;
             n > 0. && units == f64::from(units as i32) && n == f64::from(n as f32)
         })
+}
+
+fn guard_frame(p: &Plan, mut arm: Option<ArmsId>, depth: u64, bound: bool) -> bool {
+    for level in 0..=exact_plan::MAX_SITE_DEPTH {
+        let Some(id) = arm else { return false };
+        let region = p.region(p.arm(id).region);
+        if level as u64 == depth {
+            // Only the some arm carries a match payload. A loop carries an item and index.
+            return if bound {
+                region.kind == RegionKind::Match && region.arms.start == id.0
+            } else {
+                region.kind == RegionKind::Each
+            };
+        }
+        arm = region.arm;
+    }
+    false
 }
 
 fn local_values(p: &Plan, site: NodesId, b: &BindingsRow, allows: impl Fn(&Value) -> bool) -> bool {
@@ -277,7 +294,14 @@ fn local_values(p: &Plan, site: NodesId, b: &BindingsRow, allows: impl Fn(&Value
     let mut scoped = true;
     Scan::default().walk(code, |i| match i.op {
         // A derive can hide a caller's argument or alias a slot supplied by the host.
-        Opcode::LoadDerive | Opcode::LoadParam => scoped = false,
+        Opcode::LoadDerive
+        | Opcode::LoadParam
+        | Opcode::LoadLocal
+        | Opcode::BindLocal
+        | Opcode::DropLocal => scoped = false,
+        Opcode::LoadBound | Opcode::LoadItem | Opcode::LoadIndex => {
+            scoped &= guard_frame(p, p.node(site).arm, i.operand, i.op == Opcode::LoadBound);
+        }
         Opcode::LoadSlot => {
             let slot = SlotsId(i.operand as u32);
             let row = p.slot(slot);
@@ -327,7 +351,7 @@ fn keyed_min_width(p: &Plan, port: NodesId) -> bool {
     let mut positive = false;
     for b in bindings(p, row).filter(|b| b.kind == BindingKind::Style) {
         match StyleId::from_bit(b.id.into()) {
-            Some(MinWidth) if b.written && local_values(p, row, &b, positive_grid_length) => {
+            Some(MinWidth) if b.written && local_values(p, row, &b, positive_layout_length) => {
                 positive = true
             }
             Some(PositionType) if local_values(p, row, &b, |v| v.as_str() == Some("static")) => {}
@@ -609,7 +633,7 @@ pub(super) fn repair(missing: &crate::Counts, reason: &mut String) {
         ),
         (
             "list.eager-cross-size",
-            "Give the eager list or its children a definite positive width when a flex row or a zero width can collapse its scrollable area",
+            "Give the list a positive fixed width, or give its keyed block row a positive minimum width without horizontal margins, translation or scaling",
         ),
         (
             "list.content-alignment",

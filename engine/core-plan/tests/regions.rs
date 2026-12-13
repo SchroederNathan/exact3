@@ -188,6 +188,9 @@ fn eager_keyed_width_requires_a_positive_minimum_on_the_row_itself() {
         r#"min-width=120 display="none""#,
         r#"min-width=120 position="absolute""#,
         "min-width=120 margin-left=-120",
+        "min-width=120 margin-right=-120",
+        r#"min-width=120 translate="-120px 0""#,
+        "min-width=120 scale=0",
     ] {
         reject(&source.replace(minimum, replacement));
     }
@@ -332,25 +335,64 @@ fn eager_keyed_width_needs_an_initialized_guard_at_mount() {
     plan.slots[0].late = true;
     reject(&plan);
     plan.slots[0].late = false;
-    let expr = plan
+    let minimum = plan
         .bindings
         .iter()
-        .find(|b| {
+        .position(|b| {
             b.kind == exact_plan::BindingKind::Style
                 && b.id == exact_schema::StyleId::MinWidth as u16
         })
-        .unwrap()
-        .expr;
+        .unwrap();
+    plan.bindings.to_mut()[minimum].written = false;
+    reject(&plan);
+    plan.bindings.to_mut()[minimum].written = true;
+    let expr = plan.bindings.get(minimum).unwrap().expr;
     assert_eq!(plan.code(expr)[0], Opcode::LoadSlot as u8);
     let start = expr.offset as usize;
-    plan.code.to_mut()[start..start + 5].copy_from_slice(&[
-        Opcode::LoadParam as u8,
-        0,
-        0,
-        Opcode::Not as u8,
-        Opcode::Not as u8,
-    ]);
-    reject(&plan);
+    for (op, depth) in [
+        (Opcode::LoadParam, 0),
+        (Opcode::LoadBound, 0),
+        (Opcode::LoadItem, 1),
+        (Opcode::LoadIndex, 1),
+        (Opcode::LoadLocal, 0),
+    ] {
+        plan.code.to_mut()[start..start + 5].copy_from_slice(&[
+            op as u8,
+            depth,
+            0,
+            Opcode::Not as u8,
+            Opcode::Not as u8,
+        ]);
+        reject(&plan);
+    }
+}
+
+#[test]
+fn eager_keyed_width_reads_the_matching_enclosing_frame() {
+    let source = r#"component App:
+  state limit = some(1)
+  view:
+    column:
+      for group in [1] key=group:
+        match limit:
+          some(n):
+            row:
+              list listStyle="none" height=40:
+                for item, index in range(3) key=item:
+                  view min-width=(item > 0 ? 120 : 80) height=24
+          none:
+            text "Empty"
+"#;
+    for read in ["item", "index", "group", "n"] {
+        let plan = compile(&source.replace("item >", &format!("{read} >")));
+        boot(
+            &plan,
+            1,
+            Default::default(),
+            exact_core_plan::StyleColumn::Web,
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -418,7 +460,7 @@ component NotFound:
 }
 
 #[test]
-fn eager_keyed_width_excludes_route_placement() {
+fn eager_keyed_width_needs_ordinary_block_placement() {
     for site in ["list", "view"] {
         let source = r#"component App:
   view:
@@ -442,6 +484,8 @@ fn eager_keyed_width_excludes_route_placement() {
         for prop in [
             exact_schema::PropId::NavigationSplit,
             exact_schema::PropId::NavigationKey,
+            exact_schema::PropId::SemanticTag,
+            exact_schema::PropId::Popover,
         ] {
             plan.bindings.to_mut()[index].id = prop as u16;
             let wire = Plan::decode(&plan.encode()).unwrap();
@@ -534,6 +578,41 @@ component Extra(n: number):
     let plan = Plan::decode(&plan.encode()).unwrap();
     assert_eq!(
         admit(&plan).unwrap().missing.get("list.eager-cross-size"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn eager_keyed_width_excludes_a_slot_outlet_beside_the_loop() {
+    let mut plan = contract::compile_at_tier(
+        r#"component App:
+  view:
+    column:
+      Panel():
+        text "First"
+      Panel():
+        text "Second"
+component Panel:
+  slot
+  view:
+    row:
+      view height=40:
+        for i in range(3) key=i:
+          view min-width=120 height=24
+        children
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    let port = plan.component_slots[0].parent.unwrap();
+    assert!(plan
+        .regions
+        .iter()
+        .any(|r| r.kind == exact_plan::RegionKind::Each && r.parent == Some(port)));
+    plan.nodes.to_mut()[port.0 as usize].node_type = exact_schema::NodeType::List as u8;
+    let wire = Plan::decode(&plan.encode()).unwrap();
+    assert_eq!(
+        admit(&wire).unwrap().missing.get("list.eager-cross-size"),
         Some(&1)
     );
 }

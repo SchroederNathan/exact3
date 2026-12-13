@@ -108,11 +108,15 @@ fn check_eager_rows(source: &str, zero_width: bool) {
             assert_eq!(list.node.width, 0.);
         }
         assert_eq!(list.children.len(), count);
+        let mut height = 0.;
         for &id in &list.children {
             let row = &scene.item(id).unwrap().node;
             assert!(row.width >= 120.);
             assert_eq!(row.height, 24.);
+            assert_eq!(row.y, height);
+            height += row.height;
         }
+        assert_eq!(f64::from(height - list.node.height), maximum);
         let end = Event::Scroll {
             node: list.node.node,
             motion: ScrollMotion::End,
