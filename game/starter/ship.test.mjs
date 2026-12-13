@@ -224,8 +224,11 @@ test.skipIf(process.env.GAME_COPIES !== 'ship')('a standalone page checks assets
   writeFileSync(scene, text);
   // The portable drive takes arguments alone. Compile its real module here without
   // starting the pictured world, which also needs the facts supplied by the page.
-  const proof = join(dir, 'target/proof.wasm'), compile = () => proofWasm(dir, 'painted-game', proof);
+  const target = join(dir, 'target', commit);
+  const proof = join(target, 'proof.wasm'), compile = () => proofWasm(dir, 'painted-game', proof);
   await compile();
+  assert(existsSync(join(target, 'painted_game.look-constants.rs')));
+  assert(existsSync(join(target, 'wasm32-unknown-unknown/release/painted_game.wasm')));
   const exports = WebAssembly.Module.exports(await WebAssembly.compile(readFileSync(proof)));
   assert(exports.some(e => e.name === 'exact_scenario_drive_run'));
   writeFileSync(scene, text.replace('art/keeper.png', 'art/absent.png'));
@@ -247,7 +250,7 @@ test.skipIf(process.env.GAME_COPIES !== 'ship')('a standalone page checks assets
   assert(!existsSync(join(dir, 'outside')));
   const first = await frame(dist, true);
   assert(first.includes(Buffer.from([80, 180, 240, 255])));
-  const cache = join(dir, 'target/web/asset-cache/painted_game');
+  const cache = join(target, 'web/asset-cache/painted_game');
   writeFileSync(join(cache, 'records/0000000000000000'), 'left by an earlier bake');
   const release = build('--toolchain', 'stable', '--record', '--check');
   assert(!existsSync(join(dist, 'looks')));

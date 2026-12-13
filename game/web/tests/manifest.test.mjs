@@ -16,7 +16,8 @@ test('a look override reaches the same directory through a symlink to the game',
     await writeFile(join(game, 'Cargo.toml'), '[package]\nname = "painted"\n[workspace]\n');
     await writeFile(join(game, 'page.mjs'), "export default { name: 'painted', package: 'painted', title: 'Painted', tier: 'simple', keys: {}, start: options => ({}) };");
     const page = await selectGame(['--game', link, '--looks', looks]);
-    assert.equal(join(dirname(placeOf(page).manifest), page.looks), looks);
+    const place = placeOf(page, undefined, dir => ({ CARGO_TARGET_DIR: join(dir, 'target') }));
+    assert.equal(join(dirname(place.manifest), page.looks), looks);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

@@ -10,7 +10,6 @@ import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap } from 
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
-import { cargoEnv } from '../dev/line.mjs';
 import { checkContent, commandsFrom } from '../dev/content.mjs';
 import { placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
 
@@ -568,12 +567,12 @@ async function buildPage(argv, game, place) {
   // The content lock covers the build through publication, including the checker output and constants, in 5 build lines.
   // Verifying the bake list and asset bytes against the files on disk adds 10 build lines.
   // Checking the content exports that page startup calls adds 10 build lines.
-  // Running native and Wasm Cargo in the directory checked for standalone configuration adds 3 build lines.
+  // Running native and Wasm Cargo in the directory checked for standalone configuration adds 2 build lines.
   // Refusing a pictured page without its asset directory adds 3 build lines.
   // Checking for the directory a development look export requires adds 2 build lines.
   // Checking the startup protocol of both the page and its alternate Wasm module adds 5 build lines.
   // Sharing the checker and Cargo runner in game/dev/content.mjs removes 36 build lines.
-  const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13 + 76 + 20 + 122 + 272 + 9 + 31 + 10 + 30 + 37, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19 + 12, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 1 + 3 + 2 + 2 + 1 + 2 + 39 + 28 + 7 + 7 + 2 + 1 + 6 + 3 + 14 + 5 + 10 + 10 + 3 + 3 + 2 + 5 - 36];
+  const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13 + 76 + 20 + 122 + 272 + 9 + 31 + 10 + 30 + 37, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19 + 12, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 1 + 3 + 2 + 2 + 1 + 2 + 39 + 28 + 7 + 7 + 2 + 1 + 6 + 3 + 14 + 5 + 10 + 10 + 2 + 3 + 2 + 5 - 36];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   const markers = [...deliveryRefusalMarkers, ...storeRefusalMarkers(await readFile('game/store/src/refusal.rs', 'utf8')), ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
@@ -581,7 +580,7 @@ async function buildPage(argv, game, place) {
   if (!development) await resolveOptimizer(); // Before anything is compiled: a delivery with no pinned optimizer is refused here.
   if (game.own) game = { ...game, dir: dirname(place.manifest) };
   const cwd = game.own ? game.dir : undefined, run = commandsFrom(cwd);
-  const { native, wasm: base } = toolchainEnv(toolchain, cargoEnv(game));
+  const { native, wasm: base } = toolchainEnv(toolchain, place.env ?? process.env);
   const stable = await run(['rustc', '--version'], native);
   assert(!stable.includes('nightly'), `native commands run on ${stable}; fix: pin a stable compiler in rust-toolchain.toml`);
   const probe = Bun.spawnSync(['rustc', '--version'], { cwd, env: base, stderr: 'pipe' });

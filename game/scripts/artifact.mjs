@@ -70,7 +70,7 @@ export async function proofWasm(dir, pkg, output) {
   const { checkContent } = await import('../dev/content.mjs');
   const game = await readPage(project.dir), place = placeOf(game);
   await withPageContent(game, place, async () => {
-    const { looks } = await checkContent(game, place, place.target(), cargoEnv(project));
+    const { looks } = await checkContent(game, place, place.target(), place.env);
     await compile(looks);
   });
 }

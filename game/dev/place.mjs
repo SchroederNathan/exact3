@@ -1,24 +1,14 @@
-// Where a page's build reads and writes (LLP 1183.009 O4). A member of the engine's workspace
-// builds with the engine's manifest, into the engine's build directories, against the engine's
-// records. A game that is a workspace of its own builds with its own manifest and lock, into
-// its own `target/`, against the records beside its description (`page-records.json`); its
-// description states the page's seed, which the build holds the game's schema to.
+// A standalone page builds against a pinned engine and keeps its records beside page.mjs.
+// Members share their workspace's builds and records (LLP 1183.009 O4).
+import { standaloneCargo } from './line.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { holds, readGame, resolvedPackages, sourced } from './line.mjs';
 
 /** The page reads its checker outputs after the checker has released the bake lock.
  * Keep them and the generated constants together until the build has consumed them. */
 export async function withPageContent(game, place, build) {
   if (!game.assets && !game.looks) return build();
-  if (game.own) {
-    const project = readGame(game.dir), engine = realpathSync(resolve(import.meta.dir, '../..'));
-    holds(project);
-    assert(realpathSync(project.engine) === engine && realpathSync('.') === engine,
-      `${game.dir} needs its linked engine for the checker and the page; fix: from the linked engine checkout run bun game/web/build.mjs --game ${JSON.stringify(project.dir)} --development`);
-    sourced(project, resolvedPackages(project));
-  }
   const lock = join(place.scratch, `${game.wasm}.web-building`);
   mkdirSync(place.scratch, { recursive: true });
   try { mkdirSync(lock); }
@@ -47,7 +37,7 @@ export function appended(text, kind, row, file = 'the record file') {
 /** The place of `game`, a page's description as `readPage` gives it; `engineRecord` is the file of the engine's own records.
  * `appended(kind, row)` is its record file's text with a first record in it.
  * `target(engine, nightly)` is where a page's module is compiled: for a member the directory the build names, `engine`. */
-export function placeOf(game, engineRecord) {
+export function placeOf(game, engineRecord, cargo = standaloneCargo) {
   const rows = file => () => JSON.parse(readFileSync(file, 'utf8')), grown = file => (kind, row) => appended(existsSync(file) ? readFileSync(file, 'utf8') : '', kind, row, file);
   const engine = 'game/Cargo.toml';
   if (!game.own) return { manifest: engine, checker: engine, scratch: 'game/target', target: engine => engine, record: engineRecord, records: rows(engineRecord), appended: grown(engineRecord), remap: [], command: null };
@@ -57,9 +47,10 @@ export function placeOf(game, engineRecord) {
     assert(path === undefined || (typeof path === 'string' && path.trim() && !isAbsolute(path)),
       `${dir}/page.mjs needs ${field} to name a relative directory; fix: write ${field}: '${field}' or omit the field`);
   }
+  const env = cargo(dir, !!(game.looks || game.assets)), scratch = env.CARGO_TARGET_DIR;
   return {
-    manifest: join(dir, 'Cargo.toml'), checker: join(dir, 'engine', engine),
-    scratch: join(dir, 'target'), target: (_, nightly) => join(dir, 'target', nightly ? `web-${nightly}` : 'web'),
+    manifest: join(dir, 'Cargo.toml'), checker: join(dir, 'engine', engine), env, scratch,
+    target: (_, nightly) => join(scratch, nightly ? `web-${nightly}` : 'web'),
     record, records: () => existsSync(record) ? rows(record)() : {}, appended: grown(record),
     // The game's sources, and the engine's through its link, are named from one root wherever the game is checked out.
     remap: [`--remap-path-prefix=${dir}=/game`], command: game.looks || game.assets ? null : './game ship',
