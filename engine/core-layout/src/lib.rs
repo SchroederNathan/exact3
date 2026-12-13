@@ -26,8 +26,8 @@ use alloc::{
 use core::cell::{Cell, RefCell};
 use exact_core::{
     layout_seam::{
-        font_size, Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutFlush, LayoutKind,
-        LayoutRefusalKey, OwnedTextRun, Rect, ScrollBounds, TextSource,
+        font_size, Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutFlush,
+        LayoutInterior, LayoutKind, LayoutRefusalKey, OwnedTextRun, Rect, ScrollBounds, TextSource,
     },
     style_ir::ComputedStyle,
     CoreFault, SlotId,
@@ -214,7 +214,7 @@ struct NodeMeta {
     placed_offset: LayoutPoint,
     size: LayoutSize,
     baseline: LayoutUnit,
-    scroll: Option<Box<ScrollBounds>>,
+    interior: Option<Box<LayoutInterior>>,
     participates: bool,
     /// The cell its measured leaf writes its first line's baseline to at each
     /// measurement, kept or not.
@@ -865,10 +865,16 @@ impl CoreLayoutDriver {
                 }),
             ));
         }
-        if kind.is_top_layer() || (self.math.is_some() && math::has_math(style)) {
+        let expansion = self.observe_expansion(id, style);
+        if kind.is_top_layer()
+            || expansion.is_some()
+            || (self.math.is_some() && math::has_math(style))
+        {
             let mut solved = self.box_style(kind, style)?;
             if kind.is_top_layer() {
                 Self::fit_top_layer(&mut solved, kind, space);
+            } else if let Some(expansion) = expansion {
+                self.expand_box(&mut solved, style, expansion)?;
             }
             solved.overflow = Overflow::computed_pair(solved.overflow);
             return Ok((Rc::new(style.clone()), Rc::new(solved)));
@@ -1021,7 +1027,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 placed_offset: LayoutPoint::default(),
                 size: LayoutSize::default(),
                 baseline: LayoutUnit::ZERO,
-                scroll: None,
+                interior: None,
                 participates: false,
                 first_line: None,
                 first_baseline: 0,
@@ -1077,7 +1083,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 placed_offset: LayoutPoint::default(),
                 size: LayoutSize::default(),
                 baseline: LayoutUnit::ZERO,
-                scroll: None,
+                interior: None,
                 participates: false,
                 first_line,
                 first_baseline: 0,
@@ -1342,12 +1348,26 @@ impl LayoutDriver for CoreLayoutDriver {
         self.update_env(env)
     }
 
-    fn set_owner(&mut self, id: SlotId, owner: Option<exact_core::layout_seam::OwnerBlock>) {
+    fn scroll_padding(&self, id: SlotId) -> ([i32; 4], [i32; 4]) {
+        self.settled_padding(id).unwrap_or_default()
+    }
+
+    fn set_owner(
+        &mut self,
+        id: SlotId,
+        owner: Option<exact_core::layout_seam::OwnerBlock>,
+        container: Option<(i32, Option<i32>)>,
+    ) {
         // An absolute route may be placed by the viewport across an unpositioned outlet.
         if let Some(parent) = self.nodes.find(&slot_key(id)).and_then(|m| m.placed_parent) {
             self.job.mark_dirty(parent);
         }
         let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
+        if let Some(size) = container {
+            state.containers.insert(id, size);
+        } else {
+            state.containers.remove(&id);
+        }
         if let Some(report) = owner {
             state.owners.insert(id, report);
         } else {

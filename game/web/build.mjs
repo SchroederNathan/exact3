@@ -105,6 +105,7 @@ export function assertNoNames(wasm, names, held) {
   assert.deepEqual(found, held, `delivery wasm holds names the sidecar owns: ${found.join(', ')}, against the list ${held.join(', ')}; fix: reach a name through data::shown, or remove one gone from the page's namesHeld`);
 }
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::', HEARD_SET = /^<exact_game_audio::sound::heard::Heard>::set\b/;
+const hasPost = sidecar => Object.values(sidecar).some(name => name.startsWith(POST_LISTS));
 export const frameMipCommands = names => names.some(name => /(?:Registrar>?::mip_array|Renderer>?::write_layer_mip)/.test(name));
 export const frameComputeCommands = names => names.some(name => /(?:Registrar>?::(?:compute_pipeline|storage_texture|mip_view)|Renderer>?::(?:compute_pass|read_buffer)|::compute_histogram_pass\b)/.test(name));
 export const wireMode = (source, reading) => source.replace(/const strict = .+; let offset = 0;/, `const strict = ${reading}, sizing = false, reading = ${reading}; let offset = 0;`).replace('function encode(value, shape, bytes)', reading ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
@@ -301,6 +302,9 @@ export async function bundleJs(entry, sources, { minify = true, marks = false } 
     return { main: chunks.find(c => c.isEntry), chunks };
   } finally { await b.close(); }
 }
+export const bundleScripts = (sources, { embed, heard, minify }) => Promise.all([
+  embed ? ['./host.mjs', './embed.mjs'] : './host.mjs', './worker.mjs', ...(heard ? ['./worklet.mjs'] : []),
+].map(entry => bundleJs(entry, sources, { minify })));
 export function stripRingFixture(source) {
   const out = source.replace('\n  #module;\n', '\n').replace(/\n  \/\*\*[^*]*\*\/\n  async encode_fixture\([^)]*\) \{[\s\S]*?\n  \}\n/, '\n');
   assert(out !== source && !out.includes('encode_fixture') && !out.includes('fixture.wasm'), 'ring.mjs encode_fixture strip missed; fix: update stripRingFixture');
@@ -443,7 +447,7 @@ export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = f
   assertDeviceExports(game, WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name));
   assertOneCallDriver(names, game.name === 'starter-2d');
   if (!WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'bridge_new')) assertNoPublicationCode(names);
-  if (!Object.values(sidecar).some(name => name.startsWith(POST_LISTS))) assertNoPost(names, bytes);
+  if (!hasPost(sidecar)) assertNoPost(names, bytes);
   if (!heard && !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'messages_attach')) assertNoDeliveryQueue(game.name, names);
   assertTierLinks(game, links.rows);
 }
@@ -605,7 +609,6 @@ async function buildPage(argv, game, place) {
   const speed = (process.env.EXACT_GAME_WEB_SPEED ?? '').split(',').filter(Boolean).map(p => p.split(':'));
   assert(speed.every(([p, level = '3']) => ['render-core', 'store', 'core'].includes(p) && ['1', '2', '3', 's', 'z'].includes(level)), 'unknown speed package or level');
   const optimizations = development ? [] : speed.flatMap(([p, level = '3']) => ['--config', `profile.release.package.exact-game-${p}.opt-level=${isNaN(Number(level)) ? JSON.stringify(level) : level}`]);
-  const wasmBuild = (example, pkg = game.package) => pageWasm(['build', '--manifest-path', place.manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], pkg, example, env, !development, cwd);
   const assetFiles = [];
   const content = (game.looks || game.assets) && await checkContent(game, place, target, native, development ? dist : null);
   if (content) {
@@ -617,20 +620,21 @@ async function buildPage(argv, game, place) {
       assetFiles.push({ file, raw: (await stat(join(dist, file))).size });
     }
   }
-  const sourcePath = await ownCopy(await wasmBuild(game.entry));
-  const profile = development ? 'debug' : 'release';
-  const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
   const schema = seedHeld(await run(['cargo', 'run', '--locked', '--manifest-path', place.manifest, '-p', game.package, '--example', 'schema', '--quiet'], schemaEnv), game);
   const commandLine = schema.match(/^export const developmentCommands = (.+);$/m);
   assert(commandLine, 'the schema must print `export const developmentCommands = [...];` (use exact_game_web::schema::print)');
   const commandMarkers = JSON.parse(commandLine[1]);
   const [shapes, namesLine] = schema.replace(commandLine[0] + '\n', '').split('\nexport const names = ');
+  const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
+  const wasmBuild = (example, pkg = game.package) => pageWasm(['build', '--manifest-path', place.manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], pkg, example, { ...env, EXACT_GAME_WEB_POST: development || hasPost(sidecar) ? '1' : '0' }, !development, cwd);
+  const sourcePath = await ownCopy(await wasmBuild(game.entry));
+  const profile = development ? 'debug' : 'release';
+  const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
   const schemaBuild = `${dist}/.bridge-schema.mjs`;
   if (game.embed || game.away) await writeFile(schemaBuild, shapes);
   const schemaValues = (game.embed || game.away) && await import(schemaBuild);
   if (game.embed || game.away) { await rm(schemaBuild); written.delete(output(schemaBuild)); }
   if (game.away) assert(schemaValues.messagesIn?.[game.away.topic] === 'U64', 'away topic must take U64 milliseconds; fix: export its message shape');
-  const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
   const exports = WebAssembly.Module.exports(compilerModule).map(e => e.name);
   game.pointerLock = exports.includes('devices_lock');
@@ -638,12 +642,12 @@ async function buildPage(argv, game, place) {
   assertBridgeExports(exports);
   assertContentExports(game, exports, development);
   if (!development) assertNoCheckOnly(exports, ''); // Where the exports are first read: a proof's build taken for a delivery is named as one, before any other scan refuses what else it holds.
-  assertStoreLinks(game, exports, functionsOf(inspectWasm(compiler)).names);
+  const wasmNames = functionsOf(inspectWasm(compiler)).names;
+  assertStoreLinks(game, exports, wasmNames);
   const heard = assertHeard(game.name, sidecar, exports), bridge = exports.includes('bridge_new');
   if (development) {
-    const { names } = functionsOf(inspectWasm(compiler));
-    assertOneCallDriver(names, game.name === 'starter-2d');
-    if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, names);
+    assertOneCallDriver(wasmNames, game.name === 'starter-2d');
+    if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, wasmNames);
   }
   const named = await optimizeWasm(sourcePath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, sidecar, heard }) });
   if (development) await rm(`${target}/${game.name}-${toolchain.name}-release.named.wasm`, { force: true }); else await writeFile(`${target}/${game.name}-${toolchain.name}-release.named.wasm`, named);
@@ -664,21 +668,17 @@ async function buildPage(argv, game, place) {
   assert.equal(Object.keys(refusals).length, tables.reduce((n, t) => n + Object.keys(t).length, 0), 'refusal codes are unique across crates');
   if (heard) refusals.names = JSON.parse(await run(['cargo', 'run', '--locked', '--manifest-path', place.manifest, '-p', game.package, '--example', 'sounds', '--quiet'], schemaEnv));
   await writeFile(`${dist}/refusals.json`, JSON.stringify(refusals));
-  const baseSources = {
-    './schema.mjs': shapes + (game.embed && !bridge ? '\nexport const publications = {};\n' : '\n'), './protocol.mjs': protocol(messages),
-    './host.mjs': await readFile('game/web/host.mjs', 'utf8'), './worker.mjs': await readFile('game/web/worker.mjs', 'utf8'),
-    './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'), './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
-    './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
-    './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'), './ring/command-reader.mjs': await readFile('gpu/ring/command-reader.mjs', 'utf8'),
-    './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'), './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
-  };
+  const baseSources = { './schema.mjs': shapes + (game.embed && !bridge ? '\nexport const publications = {};\n' : '\n'),
+    './protocol.mjs': protocol(messages) };
+  for (const name of ['host', 'worker', 'refusal', 'wire', 'record']) baseSources[`./${name}.mjs`] = await readFile(`game/web/${name}.mjs`, 'utf8');
+  for (const name of ['ring', 'command-reader', 'reply-schema']) baseSources[`./ring/${name}.mjs`] = await readFile(`gpu/ring/${name}.mjs`, 'utf8');
+  baseSources['./ring/shared/replies.mjs'] = await readFile('gpu/web/shared/replies.mjs', 'utf8');
   const omitted = Object.entries(schemaValues?.publications ?? {}).filter(([, shape]) => publication(shape).plain === null).map(([name]) => name);
   baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace('OMITTED_PUBLICATIONS', JSON.stringify(omitted));
   if (game.embed) baseSources['./plain.mjs'] = await readFile('game/web/plain.mjs', 'utf8');
   if (game.embed) baseSources['./embed.mjs'] = (await readFile('game/web/embed.mjs', 'utf8')).replace('EMBED_COMMAND', JSON.stringify(game.embed.command));
   if (game.store) baseSources['./store.mjs'] = await readFile('game/web/store.mjs', 'utf8');
   // These entry points are kept out of line so the compiler's links name frames that can carry mips.
-  const wasmNames = functionsOf(inspectWasm(compiler)).names;
   const mips = development || frameMipCommands(wasmNames);
   const compute = development || !!game.compute || frameComputeCommands(wasmNames);
   const timestamps = resolveTimestamps(game, development, argv);
@@ -742,11 +742,10 @@ async function buildPage(argv, game, place) {
       hostExports.push(...game.check.exports);
     }
     const minify = !argv.includes('--seed-unminified');
-    const hostB = await bundleJs(game.embed ? ['./host.mjs', './embed.mjs'] : './host.mjs', prodSources, { minify }), workerB = await bundleJs('./worker.mjs', prodSources, { minify });
-    // The worklet runs on the audio thread, in a scope of its own: a bundle of its own.
-    const workletB = heard && await bundleJs('./worklet.mjs', prodSources, { minify });
+    const scripts = await bundleScripts(prodSources, { embed: game.embed, heard, minify });
+    const [hostB, workerB] = scripts;
     await writeFile(`${dist}/index.html`, prodHtml);
-    for (const bundle of [hostB, workerB, ...(heard ? [workletB] : [])]) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); if (files.includes(c.file)) assert.equal(await readFile(`${dist}/${c.file}`, 'utf8'), c.code, `${c.file} differs between entry bundles`); else { await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } } }
+    for (const bundle of scripts) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); if (files.includes(c.file)) assert.equal(await readFile(`${dist}/${c.file}`, 'utf8'), c.code, `${c.file} differs between entry bundles`); else { await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } } }
     assertWorkerWasmUrl(workerB.main.code, false);
     if (!unpreserved) assertDeliveryPreserved(hostB.chunks.map(c => c.code).join('\n'), workerB.chunks.map(c => c.code).join('\n'), messages, hostExports, ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed']);
     for (const [kind, absent, optional] of [['sound', !heard, soundFiles], ['assets', !game.assets, ['assets.mjs']], ['embed', !game.embed, ['embed.mjs', 'plain.mjs']], ['osText', !game.osText, ['os-text.mjs']], ['timestamps', !timestamps, []], ['compute', !compute, []]]) if (absent && !unpreserved) for (const [entry, shipped] of [[game.embed ? ['./host.mjs', './embed.mjs'] : './host.mjs', hostB], ['./worker.mjs', workerB]]) {
@@ -755,9 +754,10 @@ async function buildPage(argv, game, place) {
       const without = await bundleJs(entry, sources, { minify }), files = b => b.chunks.map(c => [c.file, c.code]);
       assert(JSON.stringify(files(shipped)) === JSON.stringify(files(without)), `${game.name}'s ${entry.slice(2)} is not what it bundles to with its ${kind} glue deleted and its modules absent; fix: keep authored text outside engine capability gates`);
     }
-    sourceModules = sourceAttribution([...hostB.chunks, ...workerB.chunks, ...(heard ? workletB.chunks : [])], prodSources);
+    const chunks = scripts.flatMap(b => b.chunks);
+    sourceModules = sourceAttribution(chunks, prodSources);
     if (!game.store) assert(!Object.values(sourceModules).flat().some(row => row.file === 'store.mjs'), 'a page without store includes its module; fix: keep the store source out of its bundle graph');
-    assertNoCheckOnly(WebAssembly.Module.exports(module).map(e => e.name), [hostB, workerB, ...(heard ? [workletB] : [])].flatMap(b => b.chunks.map(c => c.code)).join('\n'));
+    assertNoCheckOnly(WebAssembly.Module.exports(module).map(e => e.name), chunks.map(c => c.code).join('\n'));
   }
   let mixer;
   if (heard) {
