@@ -513,16 +513,18 @@ fn parse_raw_line(value: &str) -> Result<RawLine<'_>, &'static str> {
     }
 }
 
-#[inline]
-fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    !matches!(
-        name,
-        "auto" | "span" | "initial" | "inherit" | "unset" | "revert" | "revert-layer"
-    ) && chars
+/// The ASCII subset of CSS Grid line names. Keywords are insensitive to
+/// case, while custom identifiers retain their spelling.
+pub fn valid_name(name: &str) -> bool {
+    const RESERVED: &str = "auto span default initial inherit unset revert revert-layer";
+    let mut chars = name.strip_prefix('-').unwrap_or(name).chars();
+    chars
         .next()
         .is_some_and(|ch| ch.is_ascii_alphabetic() || matches!(ch, '_' | '-'))
         && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        && !RESERVED
+            .split_ascii_whitespace()
+            .any(|key| key.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

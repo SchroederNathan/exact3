@@ -33,7 +33,7 @@ mod tracks;
 use alloc::collections::{BTreeMap, VecDeque};
 use exact_layout::*;
 use geometry::*;
-pub use named_lines::GridLineNames;
+pub use named_lines::{valid_name as is_grid_line_name, GridLineNames};
 pub use placement::MAX_GRID_TRACKS;
 use placement::{Item, Placement};
 use position::Positioned;

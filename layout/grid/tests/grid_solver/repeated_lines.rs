@@ -49,6 +49,10 @@ fn repeat_names_reject_unbounded_or_nested_groups() {
         "repeat(auto-fill, [x])",
         "repeat(2, repeat(2, [x] 1px))",
         "repeat(auto-fit, [span] 1px)",
+        "repeat(2, [SpAn] 1px)",
+        "repeat(2, [-] 1px)",
+        "repeat(2, [-1] 1px)",
+        "repeat(2, [default] 1px)",
         "repeat(2, [x] [y] 1px)",
         "repeat(2, minmax(1px, [x] 2px))",
     ] {
