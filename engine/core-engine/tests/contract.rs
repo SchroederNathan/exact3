@@ -489,18 +489,18 @@ fn zero_row_insets_preserve_geometry_across_resize_and_append() {
     }
 }
 
+fn find(engine: &mut exact_core_engine::CoreEngine, id: &str) -> Option<u32> {
+    use exact_engine_api::{Answered, Question};
+    let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap() else {
+        panic!("expected a node lookup");
+    };
+    node
+}
+
 #[test]
 fn window_padding_keeps_only_the_rows_around_each_scroll_position() {
     use exact_core_engine::CoreEngine;
-    use exact_engine_api::{Answered, Cause, Question, ScrollMotion};
-
-    fn find(engine: &mut CoreEngine, id: &str) -> Option<u32> {
-        let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
-        else {
-            panic!("expected a node lookup");
-        };
-        node
-    }
+    use exact_engine_api::{Cause, ScrollMotion};
 
     let source = include_str!("../../core-plan/tests/fixtures/window-padding.contract");
     let rows = include_str!("../../core-plan/tests/fixtures/window-row-padding.contract");
@@ -1010,15 +1010,7 @@ fn a_named_style_follows_the_body_wherever_it_is_mounted() {
 #[test]
 fn window_start_matches_the_omitted_origin_on_open_and_scroll() {
     use exact_core_engine::CoreEngine;
-    use exact_engine_api::{Answered, Cause, Question, ScrollMotion};
-
-    fn find(engine: &mut CoreEngine, id: &str) -> Option<u32> {
-        let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
-        else {
-            panic!("expected a node lookup");
-        };
-        node
-    }
+    use exact_engine_api::{Cause, ScrollMotion};
 
     let explicit = include_str!("../../core-plan/tests/fixtures/window-start.contract");
     let default = explicit.replace(r#"scroll-start="start""#, "");
