@@ -351,6 +351,56 @@ fn repeated_line_names_keep_case_and_require_a_known_count() {
 }
 
 #[test]
+fn floated_grid_checks_use_local_offsets_after_a_paragraph() {
+    let page = r#"<p>Track positions</p>
+        <div id="t" style="float:left;display:grid;position:relative;width:40px;height:90px;
+            grid-template-rows:repeat(auto-fill, 30px)" data-expected-height="90">
+          <div style="grid-row:3" data-offset-y="60" data-expected-height="30"></div>
+        </div>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 3);
+    assert!(run.html.unwrap().contains("Track positions"));
+    let wrong = fixture(
+        &page.replace("grid-row:3", "grid-row:2"),
+        CHECK,
+        crate::seeds::HARNESS,
+    );
+    assert!(
+        matches!(wrong.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "30")
+    );
+
+    for bad in [
+        page.replace("position:relative", "position:static"),
+        page.replace("grid-row:3", "grid-row:3;position:absolute"),
+        page.replace("float:left", "float:none"),
+        page.replace("width:40px", "width:auto"),
+        page.replace("<p>", r#"<p style="margin:0">"#),
+        page.replace("</p>", "</p><div></div>"),
+        format!("<style>body{{margin:0}}</style>{page}"),
+        format!("<style>html{{width:200px}}</style>{page}"),
+        format!("<style>#t::before{{content:'';display:block;width:1px;height:1px}}</style>{page}"),
+        page.replace(r#"id="t""#, r#"id="t" data-offset-y="0""#),
+        page.replace("data-offset-y", "data-total-y"),
+        page.replace("data-offset-y", "data-expected-client-height"),
+        page.replace("data-offset-y", "data-expected-scroll-height"),
+        page.replace("data-offset-y", "data-expected-margin-top"),
+    ] {
+        refuse(&bad, CHECK, "font");
+    }
+    refuse(
+        &page.replace("<p>", r#"<p data-expected-height="0">"#),
+        "<script>checkLayout('body')</script>",
+        "font",
+    );
+    refuse(
+        page,
+        "<script>document.getElementById('t').style.width='40px';checkLayout('#t');</script>",
+        "font",
+    );
+}
+
+#[test]
 fn seeded_automatic_repeat_takes_only_fixed_tracks() {
     let page = |tracks: &str| {
         format!(
