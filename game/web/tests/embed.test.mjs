@@ -2,7 +2,30 @@ import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { publication } from '../plain.mjs';
-import { bridgePublication } from '../build.mjs';
+import { bridgePublication, bridgeSchema, embedSource } from '../build.mjs';
+
+test('the delivery manifest carries each topic in its declared direction with its wire bounds', () => {
+  const delta = { record: [['file', { str: 128 }], ['values', { seq: 'I16', max: 8 }]] };
+  const schema = bridgeSchema({ publications: { score: 'U32' }, messagesIn: { table: delta, zoom: 'F32' }, messagesOut: { edited: delta } });
+  assert.deepEqual(JSON.parse(JSON.stringify(schema)), {
+    publications: { score: bridgePublication('U32') },
+    messagesIn: { table: delta, zoom: 'F32' },
+    messagesOut: { edited: delta },
+  });
+  assert.deepEqual(bridgeSchema({}), { publications: {}, messagesIn: {}, messagesOut: {} });
+});
+
+test('embed commands must name a text input in the compiled game schema', () => {
+  const messagesIn = { 'plant-life.say': { str: 4096 }, 'plant-life.away': 'U64', '$&': 'Str' };
+  const embed = topic => embedSource('send(EMBED_COMMAND, text)', topic, messagesIn, true);
+  assert.equal(embed('plant-life.say'), 'send("plant-life.say", text)');
+  assert.throws(() => embed('plant-life.typo'), /plant-life.typo.*text input/);
+  assert.throws(() => embed('plant-life.away'), /plant-life.away.*text input/);
+  assert.equal(embed('$&'), 'send("$&", text)');
+  assert.throws(() => embed(undefined), /text input/);
+  assert.throws(() => embedSource('EMBED_COMMAND', 'commands', undefined, false), /text input/);
+  assert.equal(embedSource('EMBED_COMMAND', undefined, undefined, false), 'null');
+});
 
 test('embed source stays within its fixed interface ceiling', async () => {
   const lines = (await readFile('game/web/embed.mjs', 'utf8')).trimEnd().split('\n').length;
@@ -25,8 +48,8 @@ test('the host and shipped script source stay within their ceilings', async () =
   // Compile-time gated Web Gamepad polling (`game/web/gamepad.mjs`, 0 B when `GAMEPAD=false`, LLP 1226.002 D3) adds 1 host line and 69 shipped lines.
   // WebGPU feature negotiation and WASM capability threading (LLP 1232.001 D3) add 2 worker lines.
   // Opt-in OS_TEXT OffscreenCanvas 2D bridge (`game/web/os-text.mjs`, 0 B when `OS_TEXT=false`) adds 3 worker lines and 256 shipped lines.
-  // Page render scale controls (`maxPixelRatio`, `renderScale`, live `renderScale(...)`) add 19 host lines.
-  const ceiling = { host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2 + 3 + 19, shipped: 1314 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 33 + 17 + 3 + 6 + 69 + 2 + 256 + 19 };
+  // Page render scale controls (`maxPixelRatio`, `renderScale`, live `renderScale(...)`) add 19 host lines. Named messages, cancellation and live scale add 12 embed lines.
+  const ceiling = { host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2 + 3 + 19, shipped: 1314 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 33 + 17 + 3 + 6 + 69 + 2 + 256 + 19 + 12 };
   const accept = (host, shipped) => assert(host <= ceiling.host && shipped <= ceiling.shipped, `host ${host}/${ceiling.host}; shipped ${shipped}/${ceiling.shipped}`);
   accept(host, shipped);
   assert.throws(() => accept(ceiling.host + 1, shipped), /host/);
