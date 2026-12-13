@@ -654,6 +654,8 @@ fn build_at(
         }
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
+        let image_edges =
+            images && (resident.is_some() || dynamic_core || images::uses_edges(&plan));
         image_load =
             images && ((resident.is_some() && !canvas) || images::plan_uses_image_load(&plan));
         accessibility =
@@ -714,14 +716,13 @@ fn build_at(
             dialogs.map_or((false, false), |dialog| (dialog.commands, dialog.guards));
         alerts |= dialog_commands || crate::selection::alerts(&plan);
         accessibility |= alerts;
-        field = resident.is_some() || dynamic_core || crate::selection::native(&plan, "Field");
+        let all_fields = resident.is_some() || dynamic_core;
+        field = all_fields || crate::selection::native(&plan, "Field");
         keyboard_host = field || fold_env || native_views;
-        let padded_fields =
-            field && (resident.is_some() || dynamic_core || crate::selection::field_insets(&plan));
-        let textarea =
-            field && (resident.is_some() || dynamic_core || crate::selection::textarea(&plan));
+        let padded_fields = field && (all_fields || crate::selection::field_insets(&plan));
+        let textarea = field && (all_fields || crate::selection::textarea(&plan));
         captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
-        field_policy = resident.is_some() || crate::selection::field_policy(&plan);
+        field_policy = all_fields || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
         let field_submit = resident_submit
             || canvas_product.map_or_else(
@@ -751,24 +752,20 @@ fn build_at(
                     .iter()
                     .any(|handler| handler.event == exact_plan::EventKind::Hover);
         }
-        field_input = resident.is_some()
-            || dynamic_core
+        field_input = all_fields
             || field_change
             || crate::selection::field_handles(&plan, exact_plan::EventKind::Input);
         gestures = swift_hooks::needs_gesture_bridge(&plan);
         own.set_gestures(gestures);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
-        if alerts
-            || hrefs
-            || canvas_field_events
-            || field_keys
-            || hover
-            || gesture_commits
-            || native_views
-            || image_load
-        {
-            sources.push(root().join("apple/swift/NativeInput.swift"));
-        }
+        let native_interactions = alerts || hrefs || field_keys || hover || gesture_commits;
+        captured_inputs::add_event_sources(
+            &mut sources,
+            &plan,
+            field && origin.is_none(),
+            all_fields || canvas_field_events,
+            native_interactions || canvas_field_events || native_views || image_load,
+        );
         native_hints |= crate::selection::native_hints(&plan)
             || padded_fields
             || scene_admission
@@ -1067,7 +1064,8 @@ fn build_at(
                     completion: crate::selection::field_completion(&plan),
                     image_queue_probe: simulator
                         && matches!(action, BuildAction::LinkImageFieldProbe),
-                    // The shared resident can mount a secure plan after linking.
+                    commands: all_fields || exact_core_link::plan_uses_field_commands(&plan),
+                    autofocus: all_fields || crate::selection::autofocus(&plan),
                     secure: canvas_product.map_or_else(
                         || resident.is_some() || crate::selection::secure_field_text(&plan),
                         |product| product.secure_field,
@@ -1163,6 +1161,7 @@ fn build_at(
             vectors,
             hrefs,
             images,
+            image_edges,
             image_load,
             video,
             native_views,

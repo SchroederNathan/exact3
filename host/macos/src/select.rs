@@ -5,7 +5,7 @@ use exact_apple_tool::{
     build::{scene_catalogue, CapturedInputs, CoreArchivePlan},
     selection,
 };
-use exact_plan::Plan;
+use exact_plan::{Opcode, Plan};
 use exact_schema::{NodeType, PropId};
 
 /// Resolved single-archive build selection for a macOS Core product (`P11`).
@@ -21,7 +21,11 @@ pub struct SelectedPlan {
     pub snap: bool,
     pub scroll: bool,
     pub viewport: bool,
+    pub window_focus: bool,
+    pub image_edges: bool,
     pub field: bool,
+    pub recipient_fields: bool,
+    pub markdown_editor: bool,
     pub textarea: bool,
     pub form_controls: bool,
     pub tab_strips: bool,
@@ -34,6 +38,7 @@ pub struct SelectedPlan {
     pub test_identifiers: bool,
     pub router: bool,
     pub menus: bool,
+    pub tooltips: bool,
     pub dialogs: bool,
     pub dialog_commands: bool,
     pub shortcuts: bool,
@@ -134,6 +139,29 @@ fn plan_uses_tab_strips(plan: &Plan) -> bool {
     has_group
 }
 
+// Only internal links send Navigate to Core. A computed href or target can
+// start opening windows after launch, so only rule out known literals here.
+fn plan_uses_window_links(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let mut internal = false;
+        let mut opens_window = false;
+        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+            if binding.kind != exact_plan::BindingKind::Prop {
+                continue;
+            }
+            if binding.id == PropId::Href as u16 {
+                internal = selection::literal_string(plan, binding.expr)
+                    .is_none_or(|url| url.starts_with('/') && !url.starts_with("//"));
+            } else if binding.id == PropId::Target as u16 {
+                opens_window = selection::literal_string(plan, binding.expr).is_none_or(|target| {
+                    target.eq_ignore_ascii_case("_blank") || target.starts_with("_exact_")
+                });
+            }
+        }
+        internal && opens_window
+    })
+}
+
 fn plan_uses_prop(plan: &Plan, prop: PropId) -> bool {
     plan.bindings
         .iter()
@@ -148,8 +176,9 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
     let typography =
         selection::typography(plan) || exact_core_link::plan_uses_font_typography(plan);
     let host_commands = exact_core_link::plan_uses_host_commands(plan);
-    let multi_window =
-        exact_core_link::plan_uses_open_window(plan) || !plan.route_windows.is_empty();
+    let multi_window = exact_core_link::plan_uses_open_window(plan)
+        || !plan.route_windows.is_empty()
+        || plan_uses_window_links(plan);
     let scene_admission = selection::native(plan, "Head")
         || selection::landmarks(plan)
         || selection::colour_scopes(plan)
@@ -164,6 +193,7 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
             .handlers
             .iter()
             .any(|h| h.event == exact_plan::EventKind::Contextmenu);
+    let tooltips = plan_uses_prop(plan, PropId::Title);
     let menus = plan_uses_prop(plan, PropId::MenuPlacement)
         || plan_uses_prop(plan, PropId::AccessibilityKeyShortcuts);
     let shortcuts = plan_uses_prop(plan, PropId::AccessibilityKeyShortcuts);
@@ -186,18 +216,28 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
             exact_plan::EventKind::Key | exact_plan::EventKind::Focus | exact_plan::EventKind::Blur
         )
     });
-    let has_secure_field = plan.nodes.iter().any(|n| {
-        n.node_type == NodeType::TextInput as u8
-            && n.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == exact_plan::BindingKind::Prop
-                    && PropId::from_wire(b.id) == Some(PropId::Type)
-            })
-    });
+    let text_input_has = |prop| {
+        plan.nodes.iter().any(|n| {
+            n.node_type == NodeType::TextInput as u8
+                && n.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && PropId::from_wire(b.id) == Some(prop)
+                        && (prop != PropId::Markup
+                            || selection::literal_string(plan, b.expr) != Some("none"))
+                        && (prop != PropId::Multiple
+                            || plan.read_code(plan.code(b.expr)).0
+                                != [Opcode::Bool as u8, 0, Opcode::Return as u8])
+                })
+        })
+    };
+    let markdown_editor = text_input_has(PropId::Markup);
     let native_hints = config.store
+        || markdown_editor
         || selection::native_hints(plan)
-        || has_secure_field
+        || text_input_has(PropId::Type)
         || menus
+        || tooltips
         || scene_admission
         || dialogs
         || form_controls
@@ -257,6 +297,7 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
         debug_info: release,
         appkit_host: true,
         host_requires_std: webview
+            || markdown_editor
             || custom_fonts
             || multi_window
             || host_commands
@@ -318,7 +359,14 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
         snap,
         scroll,
         viewport,
+        window_focus: plan
+            .resources
+            .iter()
+            .any(|row| exact_core_plan::host_facts::reads_focus(plan, row)),
+        image_edges: plan_uses_prop(plan, PropId::SafeAreaExtend),
         field,
+        recipient_fields: text_input_has(PropId::Multiple),
+        markdown_editor,
         textarea,
         form_controls,
         tab_strips: plan_uses_tab_strips(plan),
@@ -337,6 +385,7 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
         test_identifiers,
         router,
         menus,
+        tooltips,
         dialogs,
         dialog_commands,
         shortcuts,
@@ -394,7 +443,11 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         snap: true,
         scroll: true,
         viewport: true,
+        window_focus: true,
+        image_edges: true,
         field: true,
+        recipient_fields: true,
+        markdown_editor: true,
         textarea: true,
         form_controls: true,
         tab_strips: true,
@@ -407,6 +460,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         test_identifiers: true,
         router: true,
         menus: true,
+        tooltips: true,
         dialogs: true,
         dialog_commands: true,
         shortcuts: true,

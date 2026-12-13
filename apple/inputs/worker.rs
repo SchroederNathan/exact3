@@ -563,7 +563,7 @@ impl WorkerSession {
         let image_sizes_construct = pending_image_sizes.clone();
         let meta_wake = meta.clone();
 
-        let started = Worker::start_with_output(
+        let started = Worker::start_with_host(
             WORKER_QUEUE_CAPACITY,
             move || {
                 // Run the dedicated engine thread at QOS_CLASS_USER_INTERACTIVE (0x21)
@@ -645,6 +645,10 @@ impl WorkerSession {
                     w.call();
                 }
             },
+            #[cfg(exact_host_appkit)]
+            exact_apple_session::PAGE_LINKED.then_some(mac::apply_focus),
+            #[cfg(not(exact_host_appkit))]
+            None,
             #[cfg(any(test, feature = "worker-haptics"))]
             WorkerCore::publish_haptics,
             #[cfg(not(any(test, feature = "worker-haptics")))]

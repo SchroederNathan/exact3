@@ -228,11 +228,171 @@ extension ExactMacAppDelegate {
       key("compose", "c", 8)
       expect("mode", "compose")
       let editor = (host.views[find("body")!] as! SceneTextAreaScroll).textArea
+      if cycle == 0 {
+        guard let to = host.views[find("to")!] as? NSTokenField,
+          window.makeFirstResponder(to), let draft = to.currentEditor() as? NSTextView
+        else { fatalError("multiple email did not install a token editor") }
+        func enter(_ value: String) {
+          draft.insertText(value, replacementRange: draft.selectedRange())
+        }
+        func tokenCount() -> Int {
+          var count = 0
+          let content = draft.attributedString()
+          content.enumerateAttribute(.attachment, in: NSRange(location: 0, length: content.length))
+          {
+            value, _, _ in if value is NSTextAttachment { count += 1 }
+          }
+          return count
+        }
+        enter("editor@example.test")
+        until("draft echo") { text("to-value") == "editor@example.test" }
+        precondition(tokenCount() == 0, "an input echo committed an unfinished recipient")
+        enter(",")
+        enter("news@example.test")
+        enter(";")
+        until("two recipients") { text("to-value") == "editor@example.test, news@example.test" }
+        precondition(tokenCount() == 2, "delimiters lost an address token")
+        draft.setSelectedRange(NSRange(location: 0, length: 1))
+        draft.deleteBackward(nil)
+        until("remove one token") { text("to-value") == "news@example.test" }
+        precondition(tokenCount() == 1 && window.firstResponder === draft)
+        func completions(_ prefix: String) -> [String] {
+          to.delegate?.tokenField?(
+            to, completionsForSubstring: prefix, indexOfToken: 1,
+            indexOfSelectedItem: nil) as? [String] ?? []
+        }
+        precondition(completions("ED") == ["editor@example.test"], "missing recent address")
+        precondition(completions("news").isEmpty, "suggested an existing recipient")
+        enter("press@example.test")
+        draft.insertNewline(nil)
+        until("replacement") { text("to-value") == "press@example.test, news@example.test" }
+        precondition(tokenCount() == 2, "Return did not commit the replacement")
+        draft.setSelectedRange(NSRange(location: 2, length: 0))
+        enter("other@example.test")
+        precondition(window.makeFirstResponder(editor))
+        until("commit on blur") {
+          text("to-value") == "press@example.test, news@example.test, other@example.test"
+        }
+        guard window.makeFirstResponder(to), let reentered = to.currentEditor() as? NSTextView
+        else {
+          fatalError("could not refocus recipients")
+        }
+        precondition(reentered.string == String(repeating: "\u{fffc}", count: 3))
+        // Replacing a selected attachment must keep the neighboring addresses and their order.
+        reentered.setSelectedRange(NSRange(location: 1, length: 1))
+        reentered.insertText("list@example.test", replacementRange: reentered.selectedRange())
+        reentered.insertNewline(nil)
+        until("edit middle address") {
+          text("to-value") == "press@example.test, list@example.test, other@example.test"
+        }
+        reentered.setSelectedRange(NSRange(location: 3, length: 0))
+        reentered.deleteBackward(nil)
+        until("backspace a whole address") {
+          text("to-value") == "press@example.test, list@example.test"
+        }
+        guard let cc = host.views[find("cc")!] as? NSTokenField,
+          window.makeFirstResponder(cc), let copy = cc.currentEditor() as? NSTextView
+        else { fatalError("missing copy field") }
+        let suggestions = cc.delegate?.tokenField?(
+          cc, completionsForSubstring: "ed", indexOfToken: 0, indexOfSelectedItem: nil)
+        precondition(suggestions == nil, "autocomplete off offered another field's history")
+        copy.insertText("copy@example.test", replacementRange: copy.selectedRange())
+        copy.insertNewline(nil)
+        precondition(window.makeFirstResponder(to))
+        until("commit change-only copy") { text("cc-value") == "copy@example.test" }
+        precondition(completions("copy").isEmpty, "autocomplete off recorded an address")
+      }
       precondition(window.makeFirstResponder(editor))
       measure("compose_insert") {
         editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
       }
       expect("body-value", "a")
+      if cycle == 0 {
+        let italic = NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: .command,
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, characters: "i", charactersIgnoringModifiers: "i", isARepeat: false,
+          keyCode: 34)!
+        editor.setMarkedText(
+          "あ", selectedRange: NSRange(location: 1, length: 0),
+          replacementRange: editor.selectedRange())
+        precondition(editor.hasMarkedText() && !editor.performKeyEquivalent(with: italic))
+        expect("body-value", "a")
+        editor.insertText("海🌊", replacementRange: editor.markedRange())
+        until("committed composition") { text("body-value") == "a海🌊" }
+        let selection = NSRange(location: 1, length: 3)
+        editor.setSelectedRange(selection)
+        if !visible {
+          func sendColor(_ active: Bool) -> Bool {
+            guard let id = find("send"), let box = host.views[id] as? SceneBoxView,
+              let layer = box.layer, let paint = box.paint
+            else { return false }
+            let expected: UInt32 = active ? 0x1F6F_EBFF : 0x6768_6AFF
+            let actual = macViewIsDark(box) ? paint.background_dark : paint.background_light
+            guard actual == expected else { return false }
+            // An offscreen window has no display pass to flush the pending AppKit repaint.
+            box.displayIfNeeded()
+            let layers = [layer] + (layer.sublayers ?? [])
+            guard layers.contains(where: { $0.backgroundColor == packedNSColor(expected).cgColor })
+            else {
+              fatalError(
+                "Paint \(String(expected, radix: 16)) missing from \(layers.map { String(describing: $0.backgroundColor) })"
+              )
+            }
+            return true
+          }
+          until("key Send color") { sendColor(true) }
+          window.resignKey()
+          until("inactive Send color") { sendColor(false) }
+          precondition(window.firstResponder === editor && editor.selectedRange() == selection)
+          window.becomeKey()
+          until("restored Send color") { sendColor(true) }
+          precondition(window.firstResponder === editor && editor.selectedRange() == selection)
+          expect("body-value", "a海🌊")
+          print("Send followed key changes without losing the selection")
+        }
+        precondition(host.performKeyEquivalent(with: italic), "italic not routed to composer")
+        let source = editor.string
+        precondition(source == "a*海🌊*", "italic changed the wrong UTF-16 range")
+        until("formatted source") { text("body-value") == source }
+        func isItalic() -> Bool {
+          let font = editor.textStorage!.attribute(.font, at: 2, effectiveRange: nil) as! NSFont
+          return NSFontManager.shared.traits(of: font).contains(.italicFontMask)
+        }
+        until("styled text") { isItalic() }
+        let selected = editor.selectedRange()
+        precondition(host.performAccessiblePress(find("format")!))
+        until("plain text") { editor.formatting == nil && !isItalic() }
+        precondition(editor.selectedRange() == selected && editor.string == source)
+        precondition(host.performAccessiblePress(find("format")!))
+        until("restyled text") { isItalic() }
+        precondition(editor.selectedRange() == selected && editor.string == source)
+        precondition(window.makeFirstResponder(editor))
+        editor.undo(nil)
+        until("undo markup") { text("body-value") == "a海🌊" }
+        let tile = NSBitmapImageRep(
+          bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 1, bitsPerSample: 8,
+          samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+          bytesPerRow: 0, bitsPerPixel: 0)!
+        tile.setColor(
+          NSColor(deviceWhite: 0.2, alpha: 1).usingColorSpace(.deviceRGB)!, atX: 0, y: 0)
+        tile.setColor(
+          NSColor(deviceWhite: 0.8, alpha: 1).usingColorSpace(.deviceRGB)!, atX: 1, y: 0)
+        let jpeg = tile.representation(using: .jpeg, properties: [:])!
+        let image = "![](data:image/jpeg;base64," + jpeg.base64EncodedString() + ")"
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        editor.insertText(image, replacementRange: editor.selectedRange())
+        precondition(editor.string == "a海🌊\u{fffc}", "inline JPEG")
+        until("image source") { text("body-value") == "a海🌊" + image }
+        editor.setSelectedRange(NSRange(location: 4, length: 1))
+        precondition(host.performAccessiblePress(find("format")!))
+        until("plain source") { editor.formatting == nil && editor.string == "a海🌊" + image }
+        precondition(editor.selectedRange().length == image.utf16.count)
+        precondition(host.performAccessiblePress(find("format")!))
+        until("inline again") { editor.string == "a海🌊\u{fffc}" }
+        precondition(editor.selectedRange() == NSRange(location: 4, length: 1))
+        precondition(editor.editSource == text("body-value"))
+      }
       escape()
     }
     key("tab_rows", "\t", 48, awaitRow: 50_000)
@@ -421,6 +581,8 @@ extension ExactMacAppDelegate {
       RunLoop.main.run(until: Date().addingTimeInterval(5))
       report["idle_cpu_pct"] = cpuPercent(cpu, ProcessInfo.processInfo.systemUptime - start)
     }
+    checkTruncatedSubjects(in: scroll.flippedDoc)
+
     // Exercise cache invalidation after collecting timing and memory samples.
     let sample = SceneTextView(frame: NSRect(x: 0, y: 0, width: 72.1, height: 24))
     scroll.flippedDoc.addSubview(sample)
@@ -554,8 +716,117 @@ extension ExactMacAppDelegate {
       precondition(host.scrollReports.pending[list] == nil)
       settle()
     }
+    // Exercise actual traversal after the non-Tab work counters have been read.
+    key("compose", "c", 8)
+    guard let to = host.views[find("to")!] as? NSTokenField,
+      let cc = host.views[find("cc")!] as? NSTokenField, window.makeFirstResponder(to),
+      let editor = to.currentEditor() as? NSTextView
+    else { fatalError("missing recipient editors on reopen") }
+    precondition(editor.string.isEmpty, "a previous draft survived reset")
+    for address in ["one@example.test", "two@example.test"] {
+      editor.insertText(address, replacementRange: editor.selectedRange())
+      editor.insertNewline(nil)
+    }
+    until("address order") { text("to-value") == "one@example.test, two@example.test" }
+    var order = "one@example.test, two@example.test"
+    // A headless host may have no pasteboard server. Use a private board for this transfer.
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let canTransfer = board.clearContents() > 0
+    report["recipient_transfer"] = canTransfer
+    if canTransfer {
+      editor.setSelectedRange(NSRange(location: 0, length: 1))
+      precondition(editor.writeSelection(to: board, types: editor.writablePasteboardTypes))
+      precondition(board.string(forType: .string) == "one@example.test")
+      editor.deleteBackward(nil)
+      editor.setSelectedRange(NSRange(location: 1, length: 0))
+      precondition(editor.readSelection(from: board))
+      order = "two@example.test, one@example.test"
+      until("move selected address to end") { text("to-value") == order }
+      precondition(editor.string == "\u{fffc}\u{fffc}")
+    }
+    editor.setSelectedRange(NSRange(location: 2, length: 0))
+    editor.insertText("three@example.test", replacementRange: editor.selectedRange())
+    let tab = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false,
+      keyCode: 48)!
+    editor.keyDown(with: tab)
+    until("Tab commit") { text("to-value") == order + ", three@example.test" }
+    guard let next = cc.currentEditor(), window.firstResponder === next else {
+      fatalError("Tab missed Cc")
+    }
+    precondition((to.objectValue as? [String])?.count == 3, "Tab lost the pending address")
+    let back = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: .shift,
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil, characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+      isARepeat: false, keyCode: 48)!
+    next.keyDown(with: back)
+    guard let previous = to.currentEditor(), window.firstResponder === previous else {
+      fatalError("Shift-Tab missed To")
+    }
     try! JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
       .write(
         to: URL(fileURLWithPath: "report.json"))
+  }
+
+  @MainActor private func checkTruncatedSubjects(in document: NSView) {
+    let label = SceneTextView(frame: NSRect(x: 0, y: 0, width: 308, height: 28))
+    document.addSubview(label)
+    defer { label.removeFromSuperview() }
+    let subject = "Customer escalation: missing recurring events in the shared calendar"
+    let cases: [(String, CGFloat, CGFloat, NSTextAlignment)] = [
+      ("Inbox", 308, 13, .left),
+      (subject, 308, 13, .left),
+      ("Résumé · Project milestones and follow-up dates", 169.5, 12, .right),
+      ("UninterruptedStringOfLettersThatDoesNotFit", 163, 16, .center),
+      ("🗓️ Planning next week's handoff and release", 164, 13, .left),
+      ("Inbox\n" + subject, 308, 13, .left),
+    ]
+    for (text, width, size, alignment) in cases {
+      let twoLines = text.contains("\n")
+      let font = NSFont.systemFont(ofSize: size, weight: .semibold)
+      label.setFrameSize(NSSize(width: width, height: twoLines ? 32 : 28))
+      label.configure(
+        text: text, font: font, lightInk: 0x0000_00ff, darkInk: 0x0000_00ff, hasInk: true,
+        alignment: alignment, decoration: 0, spacing: 0, lineHeight: twoLines ? 16 : nil,
+        clamp: twoLines ? 2 : 1, ellipsis: true, whitespace: SceneKernelWhiteSpace.preline.rawValue)
+      label.updateLayer()
+      let image = label.layer!.contents! as! CGImage
+      let scale = label.layer!.contentsScale
+      func reference(_ tighten: Bool) -> Data {
+        let context = CGContext(
+          data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+            | CGBitmapInfo.byteOrder32Little.rawValue)!
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.allowsDefaultTighteningForTruncation = tighten
+        (text as NSString).draw(
+          with: label.bounds, options: [.usesLineFragmentOrigin, .usesFontLeading],
+          attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: NSColor.black])
+        return context.makeImage()!.dataProvider!.data! as Data
+      }
+      let expected = reference(true)
+      let loose = reference(false)
+      if text == subject { precondition(expected != loose, "reference lost its truncation case") }
+      if text == "Inbox" { precondition(expected == loose) }
+      let actual = image.dataProvider!.data! as Data
+      guard actual == expected else {
+        let changed = zip(actual, expected).filter(!=).count
+        fatalError("\(text): \(changed) bytes differ from AppKit, loose match \(actual == loose)")
+      }
+      precondition(label.accessibilityLabel() == text)
+      label.updateLayer()
+      precondition((label.layer!.contents as! CGImage) === image, "redrew a cached subject")
+    }
   }
 }

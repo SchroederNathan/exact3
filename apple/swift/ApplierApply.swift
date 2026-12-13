@@ -1,7 +1,11 @@
 import UIKit
 
 extension SessionView {
-  func apply(_ revision: Revision) throws {
+  @inline(__always)
+  private func collectAutofocus<T>(_ node: T, replacing old: T?, into ids: inout [UInt32]) {}
+
+  @discardableResult
+  func apply(_ revision: Revision) throws -> [UInt32] {
     #if FIELD
       applyingFieldRevision = true
       defer { applyingFieldRevision = false }
@@ -32,7 +36,8 @@ extension SessionView {
     #if DEVELOPMENT
       revisionWork = [:]
     #endif
-    guard let snapshot = snapshot else { return }
+    guard let snapshot = snapshot else { return [] }
+    var autofocus: [UInt32] = []
     #if NAVIGATION
       guard revision.entries.allSatisfy({ ScenePresentation(rawValue: $0.presentation) != nil })
       else {
@@ -86,6 +91,7 @@ extension SessionView {
         snapshot.node(n.node),
         Array(revision.children[Int(n.children_offset)..<Int(n.children_offset + n.children_count)])
       )
+      collectAutofocus(n, replacing: old, into: &autofocus)
       #if AUTHORED_INERT
         if inertRoots != nil && ((old?.flags ?? 0) ^ n.flags) & SceneFlag.authoredInert != 0 {
           inertRoots?.append(n.node)
@@ -253,7 +259,7 @@ extension SessionView {
     #else
       try snapshot.apply(revision)
     #endif
-    if applyTransformOnlyHook(self, revision, revision.header.tables, whole) { return }
+    if applyTransformOnlyHook(self, revision, revision.header.tables, whole) { return [] }
     mountedRoots = newRoots
     entryByNode.removeAll(keepingCapacity: true)
     for entry in snapshot.entries where entry.node != 0 { entryByNode[entry.node] = entry }
@@ -463,9 +469,18 @@ extension SessionView {
     orderIndex = nil
     orderKeeps.removeAll(keepingCapacity: true)
     #if SCROLL || NOTES
+      #if VIEWPORT && SCROLL
+        var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+      #endif
       for id in scrolls {
         if let scroll = views[id] as? UIScrollView, !(scroll is UITextView) {
-          refresh(scroll)
+          let size = snapshot.scrollExtent(id)
+          if scroll.contentSize != size {
+            #if VIEWPORT && SCROLL
+              if usesScrollPadding(self) { positions[id] = .init(scroll) }
+            #endif
+            scroll.contentSize = size
+          }
           #if APPEARANCE
             if let sceneScroll = scroll as? SceneScroll {
               sceneScroll.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
@@ -567,9 +582,9 @@ extension SessionView {
     #if VIEWPORT
       let cover = viewportCover
       #if SCROLL && NAV_CHROME
-        applyScrollInsets(cover: cover, barChanges: insetBarChanges)
+        applyScrollInsets(cover: cover, barChanges: insetBarChanges, positions: positions)
       #elseif SCROLL
-        applyScrollInsets(cover: cover, barChanges: [])
+        applyScrollInsets(cover: cover, barChanges: [], positions: positions)
       #endif
     #endif
     #if NAV_CHROME
@@ -615,6 +630,7 @@ extension SessionView {
     syncTabBarHostHook(self)
     applyTransformDeltaHook(self, revision)
     finishRowRasterApply(self, snapshot)
+    return autofocus
   }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
     #if ACCESSIBILITY
@@ -622,11 +638,6 @@ extension SessionView {
     #else
       return baseAccessibility(root, forAutomation: forAutomation)
     #endif
-  }
-  func refresh(_ scroll: UIScrollView) {
-    guard let snapshot = snapshot else { return }
-    let size = snapshot.scrollExtent(UInt32(scroll.tag))
-    if scroll.contentSize != size { scroll.contentSize = size }
   }
   #if APPEARANCE
     private func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {

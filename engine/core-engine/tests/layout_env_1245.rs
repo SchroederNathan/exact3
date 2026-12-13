@@ -863,6 +863,41 @@ component App
 }
 
 #[test]
+fn image_edges_follow_inherited_direction_without_affecting_fit_or_loading() {
+    let plan = compile(
+        r#"
+component App:
+  view:
+    column direction="rtl":
+      image "https://example.com/hero.png" width=100 height=100 object-fit="cover" -exact-safe-area-extend="top start" decoding="sync"
+      image "https://example.com/second.png" width=100 height=100 direction="ltr" -exact-safe-area-extend="start"
+      image "https://example.com/other.png" width=100 height=100
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390.0, 844.0).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let (images, _) = engine.image_and_vector_rows().unwrap();
+    assert_eq!(images.len(), 3);
+    for (row, (fit, edges)) in images.iter().zip([(3, 3), (0, 8), (0, 0)]) {
+        assert_eq!(
+            (row.fit, row.extend, row.lazy),
+            (fit, edges, false),
+            "{row:?}"
+        );
+        #[cfg(exact_canvas_images)]
+        assert_eq!(
+            scene
+                .row::<exact_scene::ImageStyle>(row.node)
+                .map(|(style, _)| style.extend)
+                .unwrap_or_default(),
+            edges
+        );
+    }
+}
+
+#[test]
 fn image_loading_lazy_projects_lazy_flag_while_eager_and_default_clear_it() {
     let src = r#"
 component App:
@@ -1216,3 +1251,85 @@ fn duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen() {
 
 #[path = "layout_env_1245/owners.rs"]
 mod owners;
+
+#[test]
+fn keyboard_geometry_only_on_root_main() {
+    for root in ["column", "main:\n      column", "column:\n      main"] {
+        let src = format!("component App:\n  action ping():\n    let x = 1\n  view:\n    {root} keyboardgeometrychange=ping\n");
+        let error = contract::compile(&src).err().expect("invalid subscription");
+        assert_eq!(error.id, "lower-keyboardgeometrychange-root", "{error}");
+    }
+}
+
+#[test]
+fn keyboard_geometry_follows_committed_overlap_only_at_rest() {
+    let plan = compile(
+        r#"type Viewport = { keyboardHeight: number }
+component App:
+  resource vp = exactViewport() as shape Viewport
+  state seen = "start:"
+  action rested(e: KeyboardGeometryEvent):
+    seen = `${seen}${e.height}/${vp.keyboardHeight};`
+  view:
+    main keyboardgeometrychange=rested:
+      text seen testId="seen"
+"#,
+    );
+    let mut sample = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(engine.keyboard_settled(0.), Verdict::Idle);
+    for bad in [-1., f32::NAN, f32::INFINITY] {
+        assert_eq!(engine.keyboard_settled(bad), Verdict::AppRefused);
+    }
+    for height in [100., 291.] {
+        sample.keyboard_height = height;
+        engine.resize_placed(sample, height);
+    }
+    assert_eq!(engine.keyboard_settled(100.), Verdict::Idle);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "seen"), "start:");
+    for height in [291., 336.5, 0.] {
+        sample.keyboard_height = height;
+        engine.resize_placed(sample, height);
+        assert_eq!(engine.keyboard_settled(height), Verdict::Accepted);
+        engine.resize_placed(sample, 0.);
+        assert_eq!(engine.keyboard_settled(height), Verdict::Idle);
+        sync_snapshot(&mut engine, &mut scene);
+    }
+    assert_eq!(
+        node_text(&mut engine, &scene, "seen"),
+        "start:291/291;336.5/336.5;0/0;"
+    );
+}
+
+#[test]
+fn keyboard_geometry_can_omit_event_and_cancel_dismissal() {
+    let plan = compile(
+        r#"component App:
+  state count = 0
+  action ping():
+    count = count + 1
+  view:
+    main keyboardgeometrychange=ping:
+      text `${count}` testId="count"
+"#,
+    );
+    let mut sample = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    sample.keyboard_height = 291.;
+    engine.resize_placed(sample, 0.);
+    assert_eq!(engine.keyboard_settled(291.), Verdict::Accepted);
+    for height in [100., 0., 291.] {
+        sample.keyboard_height = height;
+        engine.resize_placed(sample, 0.);
+    }
+    assert_eq!(engine.keyboard_settled(291.), Verdict::Idle);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "count"), "1");
+}

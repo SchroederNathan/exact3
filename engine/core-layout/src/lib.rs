@@ -865,10 +865,16 @@ impl CoreLayoutDriver {
                 }),
             ));
         }
-        if kind.is_top_layer() || (self.math.is_some() && math::has_math(style)) {
+        let expansion = self.observe_expansion(id, style);
+        if kind.is_top_layer()
+            || expansion.is_some()
+            || (self.math.is_some() && math::has_math(style))
+        {
             let mut solved = self.box_style(kind, style)?;
             if kind.is_top_layer() {
                 Self::fit_top_layer(&mut solved, kind, space);
+            } else if let Some(expansion) = expansion {
+                self.expand_box(&mut solved, style, expansion)?;
             }
             solved.overflow = Overflow::computed_pair(solved.overflow);
             return Ok((Rc::new(style.clone()), Rc::new(solved)));
@@ -1340,6 +1346,10 @@ impl LayoutDriver for CoreLayoutDriver {
     fn set_env(&mut self, env: &exact_core::layout_seam::LayoutEnv) -> Result<(), CoreFault> {
         unmounted!(self, "set_env");
         self.update_env(env)
+    }
+
+    fn scroll_padding(&self, id: SlotId) -> ([i32; 4], [i32; 4]) {
+        self.settled_padding(id).unwrap_or_default()
     }
 
     fn set_owner(&mut self, id: SlotId, owner: Option<exact_core::layout_seam::OwnerBlock>) {
