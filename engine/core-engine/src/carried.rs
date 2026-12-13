@@ -612,6 +612,7 @@ pub(super) fn transform_row(
         policy.timing[1],
         policy.timing[2],
         policy.timing[3],
+        policy.layout,
     ))
 }
 
