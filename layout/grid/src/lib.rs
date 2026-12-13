@@ -37,6 +37,7 @@ pub use named_lines::GridLineNames;
 pub use placement::MAX_GRID_TRACKS;
 use placement::{Item, Placement};
 use position::Positioned;
+pub use repeat::auto_repeat_count;
 use repeat::RepeatPlan;
 use simple_inline::support::ChildFragments;
 use sizing::{AxisSizing, Progress};
@@ -256,20 +257,8 @@ impl GridFrame {
     fn prepare_repeat(&mut self, ctx: &StepContext<'_>, axis: usize) -> Result<(), LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
         let geometry = self.geometry.as_ref().unwrap();
-        if let Some(repeat) = &style.grid_container.auto_repeat[axis] {
-            let calc = ctx.tree.calc_table();
-            let basis = geometry.basis[axis];
-            let fixed = [&style.grid.columns, &style.grid.rows][axis];
-            if !self.repeats[axis].step(
-                fixed,
-                repeat,
-                basis,
-                geometry.limits[axis],
-                style.gap[axis],
-                calc,
-            )? {
-                return Ok(());
-            }
+        if !self.repeats[axis].step(style, axis, geometry, ctx.tree.calc_table())? {
+            return Ok(());
         }
         if axis == 0 {
             self.phase = Phase::PrepareRepeat(1);
