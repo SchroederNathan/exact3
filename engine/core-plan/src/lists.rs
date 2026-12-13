@@ -262,26 +262,37 @@ fn positive_grid_length(v: &Value) -> bool {
         })
 }
 
-fn local_values(p: &Plan, b: &BindingsRow, allows: impl Fn(&Value) -> bool) -> bool {
+fn local_values(p: &Plan, site: NodesId, b: &BindingsRow, allows: impl Fn(&Value) -> bool) -> bool {
     use exact_plan::{Opcode, SlotsId};
-    let code = p.code(b.expr);
-    if crate::direct(code, Opcode::LoadSlot)
-        .map(SlotsId)
-        .is_some_and(|slot| {
-            crate::code::external_slot(p, slot) || p.route_hold_slot() == Some(slot)
-        })
-    {
-        return false;
+    let accepted = |v: &Value| {
+        v.as_str()
+            .is_none_or(|s| crate::theme::any_token(p, s).is_none())
+            && allows(v)
+    };
+    if let Some(value) = crate::literal_value(p, b) {
+        return accepted(&value);
     }
-    // A derive can hide a caller's argument or alias a slot supplied by the host.
-    let mut derived = false;
-    Scan::default().walk(code, |i| derived |= i.op == Opcode::LoadDerive);
-    !derived
-        && every_value(p, b, |v| {
-            v.as_str()
-                .is_none_or(|s| crate::theme::any_token(p, s).is_none())
-                && allows(v)
-        })
+    let code = p.code(b.expr);
+    let direct = crate::direct(code, Opcode::LoadSlot).is_some();
+    let mut scoped = true;
+    Scan::default().walk(code, |i| match i.op {
+        // A derive can hide a caller's argument or alias a slot supplied by the host.
+        Opcode::LoadDerive | Opcode::LoadParam => scoped = false,
+        Opcode::LoadSlot => {
+            let slot = SlotsId(i.operand as u32);
+            let row = p.slot(slot);
+            scoped &= !row.late
+                && p.route_hold_slot() != Some(slot)
+                && (!direct || !crate::code::external_slot(p, slot))
+                && row
+                    .owner
+                    .is_none_or(|owner| crate::grid_guard_in_scope(p, p.node(site).arm, owner));
+        }
+        _ => {}
+    });
+    let minimum = b.id == StyleId::MinWidth as u16;
+    scoped
+        && crate::code::binding_values::<0>(p, b, minimum, |v| accepted(&v).then_some(())).is_some()
 }
 
 fn keyed_min_width(p: &Plan, port: NodesId) -> bool {
@@ -307,7 +318,7 @@ fn keyed_min_width(p: &Plan, port: NodesId) -> bool {
                     && !option(&b, PropId::NavigationKey)
                     && !option(&b, PropId::NavigationSplit);
             }
-            b.id != Display as u16 || local_values(p, &b, |v| v.as_str() == Some("block"))
+            b.id != Display as u16 || local_values(p, id, &b, |v| v.as_str() == Some("block"))
         })
     };
     if !block(port) || !block(row) {
@@ -316,10 +327,10 @@ fn keyed_min_width(p: &Plan, port: NodesId) -> bool {
     let mut positive = false;
     for b in bindings(p, row).filter(|b| b.kind == BindingKind::Style) {
         match StyleId::from_bit(b.id.into()) {
-            Some(MinWidth) if b.written && local_values(p, &b, positive_grid_length) => {
+            Some(MinWidth) if b.written && local_values(p, row, &b, positive_grid_length) => {
                 positive = true
             }
-            Some(PositionType) if local_values(p, &b, |v| v.as_str() == Some("static")) => {}
+            Some(PositionType) if local_values(p, row, &b, |v| v.as_str() == Some("static")) => {}
             Some(MinWidth | PositionType | MarginLeft | MarginRight | Translate | Scale) => {
                 return false
             }

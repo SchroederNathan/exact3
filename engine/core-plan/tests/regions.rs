@@ -260,6 +260,164 @@ fn eager_keyed_width_requires_local_minimum_values() {
 }
 
 #[test]
+fn eager_keyed_width_checks_the_scope_of_each_guard_slot() {
+    let mut plan = compile(
+        r#"component App:
+  state wide = true
+  view:
+    view:
+      if true:
+        row:
+          list listStyle="none" height=40:
+            for i in range(3) key=i:
+              view min-width=(wide ? 120 : 80) height=24:
+                if true:
+                  text "child"
+"#,
+    );
+    let row = plan
+        .regions
+        .iter()
+        .find(|r| r.kind == exact_plan::RegionKind::Each)
+        .unwrap();
+    let enclosing = row.arm.unwrap();
+    let arm = row.arms.iter().next().unwrap();
+    let child = plan
+        .regions
+        .iter()
+        .find(|r| r.arm == Some(arm))
+        .unwrap()
+        .arms
+        .iter()
+        .next()
+        .unwrap();
+    for owner in [enclosing, arm, child] {
+        plan.slots[0].owner = Some(owner);
+        let wire = Plan::decode(&plan.encode()).unwrap();
+        let gaps = admit(&wire).unwrap().missing;
+        let session = boot(
+            &wire,
+            1,
+            Default::default(),
+            exact_core_plan::StyleColumn::Web,
+        );
+        if owner == child {
+            assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{gaps:?}");
+            assert!(session.err().unwrap().contains("list.eager-cross-size"));
+        } else {
+            assert!(gaps.is_empty(), "{gaps:?}");
+            session.unwrap();
+        }
+    }
+}
+
+#[test]
+fn eager_keyed_width_needs_an_initialized_guard_at_mount() {
+    use exact_plan::Opcode;
+    let mut plan = compile(
+        r#"component App:
+  state wide = true
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view min-width=(wide ? 120 : 80) height=24
+"#,
+    );
+    let reject = |p: &Plan| {
+        let wire = Plan::decode(&p.encode()).unwrap();
+        let gaps = admit(&wire).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{gaps:?}");
+    };
+    plan.slots[0].late = true;
+    reject(&plan);
+    plan.slots[0].late = false;
+    let expr = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_schema::StyleId::MinWidth as u16
+        })
+        .unwrap()
+        .expr;
+    assert_eq!(plan.code(expr)[0], Opcode::LoadSlot as u8);
+    let start = expr.offset as usize;
+    plan.code.to_mut()[start..start + 5].copy_from_slice(&[
+        Opcode::LoadParam as u8,
+        0,
+        0,
+        Opcode::Not as u8,
+        Opcode::Not as u8,
+    ]);
+    reject(&plan);
+}
+
+#[test]
+fn eager_keyed_width_accepts_the_same_positive_minimum_in_both_arms() {
+    let plan = compile(
+        r#"component App:
+  state wide = true
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view min-width=(wide ? 120 : 120) height=24
+"#,
+    );
+    boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
+}
+
+#[test]
+fn eager_keyed_width_excludes_a_slot_written_by_route_guards() {
+    let mut plan = compile(
+        r#"routes nav:
+  home "/" Home:
+    when allowed else redirect other
+  other "/other" Other
+  notfound NotFound
+
+component App:
+  state allowed = true
+  state minimum = "120px"
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view min-width=minimum height=24
+      outlet
+
+component Home:
+  view:
+    text "Home"
+component Other:
+  view:
+    text "Other"
+component NotFound:
+  view:
+    text "Missing"
+"#,
+    );
+    let slot = plan
+        .slots
+        .iter()
+        .position(|s| plan.str(s.name).ends_with("minimum"))
+        .unwrap();
+    plan.route_guards[0].hold_slot = Some(exact_plan::SlotsId(slot as u32));
+    let wire = Plan::decode(&plan.encode()).unwrap();
+    assert_eq!(
+        admit(&wire).unwrap().missing.get("list.eager-cross-size"),
+        Some(&1)
+    );
+}
+
+#[test]
 fn eager_keyed_width_excludes_route_placement() {
     for site in ["list", "view"] {
         let source = r#"component App:
