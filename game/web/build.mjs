@@ -100,7 +100,19 @@ export function assertNothingDescriptive(names, wasm) {
 }
 export function assertNoNames(wasm, names, held) {
   const found = [...new Set(Object.values(names))].filter(name => name.length >= 4 && wasm.includes(Buffer.from(name))).sort();
-  assert.deepEqual(found, held, `delivery wasm holds names the sidecar owns: ${found.join(', ')}, against the list ${held.join(', ')}; fix: reach a name through data::shown, or remove one gone from the page's namesHeld`);
+  const extra = found.find((name, i) => name !== held[i] && !held.includes(name));
+  let message = `delivery wasm names ${found.join(', ')} checked against the list ${held.join(', ')}. fix: remove stale entries from namesHeld and keep it sorted`;
+  if (extra) {
+    const at = wasm.indexOf(extra), end = at + Buffer.byteLength(extra);
+    const boundary = /[\p{C}\p{Zl}\p{Zp}\uFFFD]/u;
+    const left = wasm.toString('utf8', Math.max(0, at - 32), at).split(boundary).at(-1);
+    const right = wasm.toString('utf8', end, end + 32).split(boundary)[0];
+    const match = `${JSON.stringify(extra)} at byte ${at}`;
+    message = left || right
+      ? `delivery wasm matched ${match} near ${JSON.stringify(left + extra + right)}. This can be a substring of game text. fix: reword a matching label or use data::shown for a diagnostic name`
+      : `delivery wasm holds names the sidecar owns: ${match}. fix: use data::shown for a type name`;
+  }
+  assert.deepEqual(found, held, message);
 }
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::', HEARD_SET = /^<exact_game_audio::sound::heard::Heard>::set\b/;
 export const frameMipCommands = names => names.some(name => /(?:Registrar>?::mip_array|Renderer>?::write_layer_mip)/.test(name));

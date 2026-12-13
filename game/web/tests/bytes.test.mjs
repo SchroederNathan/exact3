@@ -126,6 +126,26 @@ test('stubbed capacity and path.win32 containment report their platform-limited 
 });
 
 describe('delivery byte table', () => {
+  test('a sidecar name inside a game label reports the byte match and keeps the refusal', () => {
+    const names = { 0: 'Cast', 1: 'Cast', 2: 'HUD', 3: 'Pose' };
+    const check = (text, held = []) => assertNoNames(Buffer.from(text), names, held);
+    assert.throws(() => check('Cast a power'), /"Cast" at byte 0.*"Cast a power".*game text.*fix:.*label.*data::shown/);
+    assert.throws(() => check('Cast a power\0Pose', ['Cast']), /holds names the sidecar owns: "Pose" at byte 13/);
+    assert.throws(() => check('Pose\0⚡ Cast a power\0private', ['Pose']), error => {
+      assert.match(error.message, /"Cast" at byte 9.*"⚡ Cast a power"/);
+      assert.doesNotMatch(error.message, /private|\0/);
+      return true;
+    });
+    assert.throws(() => check('Cast\0Cast a power'), /"Cast" at byte 0/);
+    assert.throws(() => check('Cast'), /data::shown/);
+    assert.throws(() => check('A'.repeat(80) + 'Cast' + 'Z'.repeat(80)), /near "A{32}CastZ{32}"/);
+    assert.throws(() => assertNoNames(Buffer.from('Élan actif'), { 0: 'Élan' }, []), /"Élan" at byte 0.*"Élan actif"/);
+    check('Cast a power', ['Cast']);
+    check('HUD');
+    assert.throws(() => check('Use a power', ['Cast']), /against the list.*namesHeld/);
+    assert.throws(() => check('Cast Pose', ['Pose', 'Cast']), /against the list.*sorted/);
+  });
+
   test('refuses post capability, shared post code and shader seeds in an effect-free page', () => {
     const bytes = Buffer.alloc(0);
     assertNoPost(['exact_game_render_core::renderer::Renderer::frame', '<alloc::raw_vec::RawVec<exact_game_render_core::frame::ParameterReport> as core::ops::drop::Drop>::drop'], bytes);

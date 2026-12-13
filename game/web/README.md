@@ -33,6 +33,13 @@ export name or kind. Architecture and layered-frame checks run both modules;
 The same path optimizes the game's module, its mixer and its check modules.
 Development builds keep the compiler's bytes.
 
+A sidecar name can also occur inside a label. For example, a type called
+`Gate` matches the text `Gate open`. The build gives the byte offset in
+`fixture.wasm` and quotes nearby text when available. Check the matching
+label before changing a type. Use `data::shown` for diagnostic names that
+belong in the sidecar. A substring still counts, and an obsolete entry in
+the page's `namesHeld` also fails the build.
+
 `--check` holds the total under brotli to `bytes-recorded.json`, one row a toolchain
 kind: more than 512 over it fails (remove the bytes or add a grow entry; the 512
 are for where the tree is checked out, which moves the bytes by about a hundred), more than 1,024 under
