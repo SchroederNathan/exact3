@@ -70,7 +70,15 @@ const began = read => {
 const timeout = self.setTimeout.bind(self), cancel = self.clearTimeout.bind(self);
 let holds = false, resting, left = false;
 // A seeded worker arms no rest once its origin has room again, and one arms no retry.
-self.setTimeout = (run, delay) => !holds ? timeout(run, delay) : (defect === 'debt-pool-unarmed' && !room) || (defect === 'debt-pool-untried' && delay >= 5000) ? undefined : (resting = {run, delay});
+let rangeEnd;
+self.setTimeout = (run, delay) => {
+  // The worker arms its rest after paying the range's debt. Capture that
+  // boundary even if the page sees the reply after the timer has fired.
+  if (delay === 250 && rangeEnd) rangeEnd.resolve(pace.slice());
+  if (!holds) return timeout(run, delay);
+  if ((defect === 'debt-pool-unarmed' && !room) || (defect === 'debt-pool-untried' && delay >= 5000)) return;
+  return resting = {run, delay};
+};
 self.clearTimeout = token => token === resting ? (resting = undefined) : cancel(token);
 // An estimate that takes two seconds of the clock a test stepped. A seeded one moves the
 // clock once the worker has stamped its read, as a worker that stamps a read's start sees it.
@@ -518,6 +526,10 @@ self.onmessage = async event => {
   } else if (data.op === 'order') {
     // Answers the calls since the last asking.
     self.postMessage({id: data.id, ok: true, value: order.splice(0)});
+  } else if (data.op === 'rangeCalls') {
+    const log = await rangeEnd.promise;
+    rangeEnd = undefined;
+    self.postMessage({id: data.id, ok: true, value: log});
   } else if (data.op === 'pace') {
     // Answers the log since the last asking and whether the debt is still being paid. The
     // worker goes on behind a read it waits for, so the answer waits for that read too.
@@ -581,6 +593,10 @@ self.onmessage = async event => {
   } else if (data.hold) {
     self.postMessage({id: data.id, held: true});
   } else {
+    if (data.op === 'range' && data.traceRange) {
+      pace = [];
+      rangeEnd = Promise.withResolvers();
+    }
     if (data.count) counts = {calls: {}, copies: 0, bytes: 0, readBytes: 0};
     left = false;
     if (data.op === 'commit' && prior === 'open' && commits.size) behind.add(data);
