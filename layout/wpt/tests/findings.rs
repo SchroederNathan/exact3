@@ -12,6 +12,39 @@ const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
 
 #[test]
+fn grid_template_line_moves_inside_an_unchanged_grid_box() {
+    let page = r#"<div style="position:relative;padding-top:4px">
+        <div id="board" style="display:grid;grid-template-columns:30px">
+            <div id="tile" style="grid-row:mark;height:100%"></div>
+        </div></div>"#;
+    let script = r#"<script>
+        board.style.gridTemplateRows = '10px [mark] 20px';
+        tile.setAttribute('data-expected-height', '20');
+        tile.setAttribute('data-offset-y', '14');
+        checkLayout('#board', false);
+        board.style.gridTemplateRows = '10px 20px [mark]';
+        tile.setAttribute('data-expected-height', '0');
+        tile.setAttribute('data-offset-y', '34');
+        checkLayout('#board', false);
+        board.style.gridTemplateRows = '20px [mark] 10px';
+        tile.setAttribute('data-expected-height', '10');
+        tile.setAttribute('data-offset-y', '24');
+        checkLayout('#board', false);
+        board.style.gridTemplateRows = '20px [mark] 40px';
+        tile.setAttribute('data-expected-height', '40');
+        checkLayout('#board');
+    </script>"#;
+    admit(page, script);
+    let stale = fixture(
+        page,
+        &script.replace("10px 20px [mark]", "10px [mark] 20px"),
+        crate::seeds::HARNESS,
+    );
+    assert!(matches!(stale.outcome, Outcome::Differs(d)
+        if d.attribute == "data-expected-height" && d.got == "20"));
+}
+
+#[test]
 fn grid_auto_margins_follow_direct_and_inherited_font_size() {
     let page = format!(
         r#"{AHEM}<div id="grid" style="display:grid;position:relative;width:120px;height:80px;font:10px/1 Ahem">
