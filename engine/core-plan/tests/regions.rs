@@ -500,6 +500,40 @@ fn eager_keyed_width_needs_ordinary_block_placement() {
 }
 
 #[test]
+fn eager_keyed_width_refuses_independent_translation_channels() {
+    use exact_plan::BindingKind;
+    use exact_schema::{PropId, StyleId};
+
+    let mut plan = compile(
+        r#"component App:
+  view:
+    row:
+      list listStyle="none" height=40:
+        for i in range(3) key=i:
+          view min-width=120 height=24 testId="-100% 0 12px"
+"#,
+    );
+    // A wire plan can carry either component without the combined translate binding.
+    let index = plan
+        .bindings
+        .iter()
+        .position(|b| b.kind == BindingKind::Prop && b.id == PropId::TestId as u16)
+        .unwrap();
+    for style in [StyleId::TranslateZ, StyleId::TranslatePercent] {
+        let b = &mut plan.bindings.to_mut()[index];
+        b.kind = BindingKind::Style;
+        b.id = style as u16;
+        let wire = Plan::decode(&plan.encode()).unwrap();
+        let gaps = admit(&wire).unwrap().missing;
+        assert_eq!(
+            gaps.get("list.eager-cross-size"),
+            Some(&1),
+            "{style:?}: {gaps:?}"
+        );
+    }
+}
+
+#[test]
 fn eager_keyed_width_excludes_theme_overrides() {
     for (name, value) in [("120px", "0px"), ("block", "none"), ("static", "absolute")] {
         let plan = compile(

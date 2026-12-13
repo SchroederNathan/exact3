@@ -355,9 +355,10 @@ fn keyed_min_width(p: &Plan, port: NodesId) -> bool {
                 positive = true
             }
             Some(PositionType) if local_values(p, row, &b, |v| v.as_str() == Some("static")) => {}
-            Some(MinWidth | PositionType | MarginLeft | MarginRight | Translate | Scale) => {
-                return false
-            }
+            Some(
+                MinWidth | PositionType | MarginLeft | MarginRight | Translate | TranslatePercent
+                | TranslateZ | Scale,
+            ) => return false,
             _ => {}
         }
     }
