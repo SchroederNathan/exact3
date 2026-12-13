@@ -19,6 +19,7 @@ import {
   refusalSources,
   refusalCheckSources,
   refusalTable,
+  assertCompilerLinks,
   assertKindCeilings,
   assertNoRefusalSentences,
   deliveryRefusalMarkers,
@@ -183,9 +184,28 @@ describe('delivery byte table', () => {
 
   test('refuses a seeded float-formatting body in a delivery', () => {
     assert.doesNotThrow(() => assertKindCeilings({ 'float formatting': { bytes: 0 } }));
+    const kinds = { 'float formatting': { bytes: 1 } };
+    assertKindCeilings(kinds, { float: 1 }, Buffer.from('min > max, or either was NaN'));
     assert.throws(
-      () => assertKindCeilings({ 'float formatting': { bytes: 1 } }),
-      /float formatting function bodies are 1 bytes; the ceiling is 0/,
+      () => assertKindCeilings(kinds, {}, Buffer.from('score: {:.1}')),
+      error => {
+        assert.match(error.message, /float formatting function bodies are 1 bytes; the ceiling is 0.*fix:.*format!/);
+        assert.doesNotMatch(error.message, /clamp panic/);
+        return true;
+      },
+    );
+  });
+
+  test('stable Wasm identifies the float panic from a clamp with a runtime bound', () => {
+    const { native } = toolchainEnv({ nightly: false }, process.env);
+    const result = Bun.spawnSync(['rustc', '--target', 'wasm32-unknown-unknown', '--crate-type', 'cdylib', '-Copt-level=z', '-Cstrip=debuginfo', '-o', '-', '-'], {
+      env: native,
+      stdin: Buffer.from('#[no_mangle] pub extern "C" fn limit(x: f32, upper: f32) -> f32 { x.clamp(0., upper) }'),
+    });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    assert.throws(
+      () => assertCompilerLinks(result.stdout, { game: { name: 'fixture' }, kind: 'stable' }),
+      /float formatting function bodies are [1-9]\d* bytes.*min > max, or either was NaN.*fix:.*clamp.*runtime bounds.*assert!\(min <= max.*README\.md/,
     );
   });
 

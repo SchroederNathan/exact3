@@ -40,6 +40,25 @@ label before changing a type. Use `data::shown` for diagnostic names that
 belong in the sidecar. A substring still counts, and an obsolete entry in
 the page's `namesHeld` also fails the build.
 
+If the float formatting check finds Rust's `min > max, or either was NaN`
+panic text, look for `.clamp(min, max)` with runtime bounds. Even valid
+inputs can link code that formats both bounds on failure. For example,
+this version checks the bounds without printing them. It returns `x`
+unchanged for NaN and for values in range, including signed zero.
+
+```rust
+fn limit(x: f32, min: f32, max: f32) -> f32 {
+    assert!(min <= max, "invalid bounds");
+    if x < min {
+        min
+    } else if x > max {
+        max
+    } else {
+        x
+    }
+}
+```
+
 `--check` holds the total under brotli to `bytes-recorded.json`, one row a toolchain
 kind: more than 512 over it fails (remove the bytes or add a grow entry; the 512
 are for where the tree is checked out, which moves the bytes by about a hundred), more than 1,024 under

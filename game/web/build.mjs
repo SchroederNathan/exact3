@@ -138,13 +138,18 @@ export function assertHeard(game, names, exports) {
   assert(!registered || exports.includes('sound_new'), `${game} registers sound (exact_game_audio::list()) and its wasm exports no sound hook, so it would play nothing; fix: add exact_game_web_sound::export!(<the game's sounds>); beside exact_game_web::export!`);
   return registered;
 }
-export function assertKindCeilings(kinds, allow = {}) {
+export function assertKindCeilings(kinds, allow = {}, wasm) {
   const orderedLimit = allow.ordered ?? 12_000, ordered = kinds['ordered map']?.bytes ?? 0;
   assert(ordered <= orderedLimit, `ordered map function bodies are ${ordered} bytes; the ceiling is ${orderedLimit}`);
   const sortLimit = allow.sort ?? 9_000, sorts = kinds['slice sort']?.bytes ?? 0;
   assert(sorts <= sortLimit, `slice sort function bodies are ${sorts} bytes; the ceiling is ${sortLimit}`);
   const floatLimit = allow.float ?? 0, floats = kinds['float formatting']?.bytes ?? 0;
-  assert(floats <= floatLimit, `float formatting function bodies are ${floats} bytes; the ceiling is ${floatLimit}`);
+  if (floats <= floatLimit) return;
+  const panic = 'min > max, or either was NaN';
+  const hint = wasm?.includes(Buffer.from(panic))
+    ? `Found Rust clamp panic text "${panic}". fix: check f32::clamp or f64::clamp with runtime bounds. Use assert!(min <= max, "invalid bounds") and compare the value to each bound as in game/web/README.md`
+    : 'fix: check format!, assert!, assert_eq! and panic! for float arguments. Use static messages in release Wasm or format the values on the host';
+  assert.fail(`float formatting function bodies are ${floats} bytes; the ceiling is ${floatLimit}. ${hint}`);
 }
 export const refusalSources = game => [
   ['game/data/src/refusal.rs', 8], ['game/session/src/refusal.rs', 77], ['game/2d/src/refusal.rs', 38],
@@ -431,7 +436,7 @@ export function assertNoDevelopmentLooks(bytes) {
 export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = false, mixer = false }) {
   const accounting = inspectWasm(bytes), { names, kinds } = functionsOf(accounting), links = ledger(bytes, accounting, names);
   assertNoOrderedMap(links.functions);
-  assertKindCeilings(kinds, mixer ? {} : game.allowances?.[kind]);
+  assertKindCeilings(kinds, mixer ? {} : game.allowances?.[kind], bytes);
   assertNothingDescriptive(names, bytes);
   assertNoDevelopmentLooks(bytes);
   if (!game.devices || mixer) assertNoDeviceRules(game.name, names);
@@ -748,7 +753,7 @@ export async function build(argv = process.argv) {
     if (!development) assertNoRefusalSentences(mixerWasm);
     await writeFile(`${dist}/mixer.wasm`, mixerWasm); files.push('mixer.wasm');
     const counted = inspectWasm(mixerNamed), { names: demangled, kinds: mixerKinds } = functionsOf(counted);
-    if (!development) assertKindCeilings(mixerKinds);
+    if (!development) assertKindCeilings(mixerKinds, {}, mixerWasm);
     mixer = { module: plain ? 'mixer_plain' : 'mixer', functionBodies: mixerKinds, functions: counted.functions.map((f, i) => ({ name: demangled[i], bytes: f.bytes })).sort((a, b) => b.bytes - a.bytes).slice(0, 20) };
   }
   if (argv.includes('--seed-home-path')) await writeFile(`${dist}/fixture.wasm`, Buffer.concat([wasm, Buffer.from(homedir())]));
@@ -761,7 +766,7 @@ export async function build(argv = process.argv) {
   const onRefusal = { file: 'refusals.json', ...sizes(await readFile(`${dist}/refusals.json`)) };
   const bytes = await Promise.all(files.map(async file => ({ file, ...sizes(await readFile(`${dist}/${file}`)) }))), total = summed(bytes);
   const accounting = inspectWasm(named), { names, kinds } = functionsOf(accounting);
-  if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind]);
+  if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind], wasm);
   const recordKind = recordKindFor(game, toolchain.kind);
   const ledgerKind = !game.own && toolchain.kind && (game.record?.[toolchain.kind] ?? `${game.name}-${toolchain.kind}`), wasmLedger = ledger(named, accounting, names);
   const recordCommand = place.command ?? `bun game/web/build.mjs --game ${game.name}${argv.includes('--store') ? ' --check --store' : ''}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`;
