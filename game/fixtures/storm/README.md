@@ -30,10 +30,15 @@ invocation all use the selected camera.
 ## Adapt the example to your game
 
 Keep the game's identity, seed, arguments, bindings and producers. Delegate
-registration, setup, ticks and presentation to the game. In `Game::view`,
-call the game's view to keep its post effects, then set `view.camera`.
-Here the three `Review<X, Y, Z>` types place the eye in metres looking
-along negative Z. Add a type and a launch choice for each new region.
+registration, setup, ticks and presentation to the game. Storm's view sets
+the camera and post effects, so the example calls it and then replaces
+the camera. The three `Review<X, Y, Z>` types place the eye in metres
+looking along negative Z. Add a type and a launch choice for each region.
+
+If your game selects scenery in `Game::view`, choose the camera first.
+Pass it to a shared helper that sets `view.camera` and uses the same pose,
+lens and `view.size_pixels()` to decide which objects to draw. Replacing
+the camera after that step can leave the new view missing scenery.
 
 Keep the camera selection out of `Game::Args` and the input script's
 `args` command. Both set gameplay inputs that can change the world hash.
