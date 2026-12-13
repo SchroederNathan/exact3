@@ -79,12 +79,15 @@ fn eager_keyed_width_preserves_the_scroll_range_after_row_changes() {
           view min-width=120 height=24
       button "Toggle" press=toggle
 "#;
-    check_eager_rows(source);
-    check_eager_rows(&source.replace("height=40", "height=40 width=0"));
-    check_eager_rows(&source.replace("height=24", "height=24 width=0 max-width=0"));
+    check_eager_rows(source, false);
+    check_eager_rows(&source.replace("height=40", "height=40 width=0"), true);
+    check_eager_rows(
+        &source.replace("height=24", "height=24 width=0 max-width=0"),
+        false,
+    );
 }
 
-fn check_eager_rows(source: &str) {
+fn check_eager_rows(source: &str, zero_width: bool) {
     use exact_engine_api::{Cause, ScrollMotion};
     let plan = contract::compile(source).unwrap();
     let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(sample(64.))).unwrap();
@@ -101,6 +104,9 @@ fn check_eager_rows(source: &str) {
         let root = scene.item(scene.tables().roots[0]).unwrap();
         button = Some(root.children[1]);
         let list = scene.item(root.children[0]).unwrap();
+        if zero_width {
+            assert_eq!(list.node.width, 0.);
+        }
         assert_eq!(list.children.len(), count);
         for &id in &list.children {
             let row = &scene.item(id).unwrap().node;
