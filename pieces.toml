@@ -2313,6 +2313,7 @@ grow = [
   [7, "Pass the current body font to the layout driver at install and on resize (LLP 1186.000 S13.1)."],
   [3, "Supply initial viewport preferences independently of layout geometry (LLP 1245.000 S1)."],
   [36, "Resolve the two text box properties in one spare typography byte (LLP 1186.000)."],
+  [12, "Resolve UIKit line pitch at the body size only for named styles (LLP 1115 D3)."],
 ]
 
 [[piece]]
