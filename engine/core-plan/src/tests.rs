@@ -413,10 +413,9 @@ component App:
             .filter(|f| exact_core_eval::calls::handler(*f).is_some())
             .map(|f| format!("stdlib.{}", f.name())),
     );
-    // The shared inventory includes the AppKit caret paint (LLP 1253.000).
-    // Exercise both lookups regardless of which host runs this test.
-    for appkit in [true, false] {
-        let lookup = DYNAMIC.target_lookup::<UNREAD_ROWS>(appkit);
+    // Exercise each host regardless of where the test runs.
+    for (appkit, uikit) in [(true, false), (false, true), (false, false)] {
+        let lookup = DYNAMIC.target_lookup::<UNREAD_ROWS>(appkit, uikit);
         let mut classified = Admission::default();
         for k in &keys {
             let supported = match k.strip_prefix("opcode.") {
@@ -426,15 +425,23 @@ component App:
             classified.count(k.clone(), 1, supported);
         }
         let mut expected = positive.clone();
-        assert!(expected.contains("style.caret_color"));
+        if !uikit {
+            assert!(expected.remove("style.layout_transition"));
+        } else {
+            expected.insert("handlers.event.pan".to_owned());
+        }
         if !appkit {
-            expected.remove("style.caret_color");
+            assert!(expected.remove("style.caret_color"));
+            for edge in ["top", "right", "bottom", "left"] {
+                assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
+                assert!(expected.remove(&format!("style.scroll_padding_{edge}")));
+            }
         }
         assert_eq!(classified.used.len(), keys.len());
         assert_eq!(
             classified.missing.keys().cloned().collect::<BTreeSet<_>>(),
             keys.difference(&expected).cloned().collect(),
-            "appkit={appkit}"
+            "appkit={appkit}, uikit={uikit}"
         );
     }
 }
