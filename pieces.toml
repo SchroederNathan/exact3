@@ -895,6 +895,7 @@ grow = [
   [65, "Sample UIKit appearance and accessibility changes only for documents requesting viewport preferences (LLP 1245.000 S1)."],
   [533, "Link a UIKit read-only interaction, native selection handles and label geometry only for selectable prose."],
   [5, "Keep native selection heights and widths within the text on each displayed line."],
+  [3, "Share custom word breaks between drawn text and native selection geometry."],
 ]
 
 [[piece]]
