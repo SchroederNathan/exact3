@@ -1161,8 +1161,13 @@ mod field_observation_selection {
             "bool {NATIVE}(void *, const ExactSceneTarget *, const ExactShownIdentity *"
         )));
         assert!(canvas_call.contains(&format!("{NATIVE}(")));
-        assert!(FIELD_SWIFT.contains("textInputFocus(field, SceneNativeEvent.focus)"));
-        assert!(FIELD_SWIFT.contains("textInputFocus(field, SceneNativeEvent.blur)"));
+        // An editor without focus listeners may still post changes through
+        // CAPTURED_SHOWN. Its scene does not declare the native event enum.
+        assert!(!FIELD_SWIFT.contains("SceneNativeEvent"));
+        assert!(FIELD_SWIFT.contains("textInputFocus(input, began: true)"));
+        assert!(FIELD_SWIFT.contains("textInputFocus(input, began: false)"));
+        let events = include_str!("../../../swift/FieldEvents.swift");
+        assert!(events.contains("nativeInput(target, began ? .focus : .blur)"));
         let plan_source = r#"component App
   state text = ""
   action edit(value: string)

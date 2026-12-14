@@ -111,7 +111,7 @@ extension SessionView {
   ) {}
   @inline(__always) func clearTextInputChange<T>(_ id: T) {}
   @inline(__always) func textInputChangeDraftPending<T>(_ id: T) -> Bool { false }
-  @inline(__always) func textInputFocus<K>(_ input: TextInputView, _ kind: K) {}
+  @inline(__always) func textInputFocus<K>(_ input: TextInputView, began: K) {}
   @inline(__always) func clearTextInputHeldKeys<T>(_ id: T) {}
   @inline(__always) func clearTextInputPrivateCapture<T>(_ id: T) {}
   @inline(__always) func recordTextInputSink<T>(_ target: T) {}
@@ -132,7 +132,7 @@ extension SessionView: UITextFieldDelegate {
         (field.window as? KeyWindow)?.editing = field
       #endif
       #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
-        textInputFocus(field, SceneNativeEvent.focus)
+        textInputFocus(field, began: true)
       #endif
     }
   #endif
@@ -146,7 +146,7 @@ extension SessionView: UITextFieldDelegate {
         }
       #endif
       #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
-        textInputFocus(field, SceneNativeEvent.blur)
+        textInputFocus(field, began: false)
       #endif
     }
   #endif
@@ -336,7 +336,7 @@ extension SessionView: UITextFieldDelegate {
       (input.window as? KeyWindow)?.editing = input
     #endif
     #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
-      textInputFocus(input, SceneNativeEvent.focus)
+      textInputFocus(input, began: true)
     #endif
   }
   func textInputDidEnd(_ input: TextInputView) {
@@ -347,7 +347,7 @@ extension SessionView: UITextFieldDelegate {
       if let window = input.window as? KeyWindow, window.editing === input { window.editing = nil }
     #endif
     #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
-      textInputFocus(input, SceneNativeEvent.blur)
+      textInputFocus(input, began: false)
     #endif
   }
   func textInputDidChangeSelection(_ input: TextInputView) {
