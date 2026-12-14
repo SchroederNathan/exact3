@@ -1273,7 +1273,8 @@ struct ChromeBarItemsMain {
     exit(0)
   }
 }
-"##
+"##,
+    include_str!("navigation/BarTitles.swift"),
 );
 
 #[test]
@@ -1285,12 +1286,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let bin = tmp.path().join("chrome_bar_items");
 
     fs::write(&chrome_path, &chrome_src).unwrap();
-    let title_checks = include_str!("navigation/BarTitles.swift");
-    fs::write(
-        &harness_path,
-        format!("{CHROME_BAR_ITEMS_HARNESS}\n{title_checks}"),
-    )
-    .unwrap();
+    fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
     let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
     compile_swift(
         &[&chrome_path, &badge_path, &harness_path],
@@ -1340,6 +1336,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
     for (from, to, failure) in [
+        (
+            "pending ?? controller.navigationController?.navigationBar",
+            "controller.navigationController?.navigationBar",
+            "unattached item lost the destination bar",
+        ),
         (
             "let next = row?.title_weight ?? 0",
             "let next: UInt32 = 0",
