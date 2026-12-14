@@ -904,6 +904,7 @@ grow = [
   [55, "Keep native identifier breaks and UTF-16 source positions consistent across drawing and selection (LLP 1258.003 D4, LLP 1172.023.000)."],
   [2, "Preserve percent-encoded routes and fragments from UIKit user activities. LLP 1212.003 D2."],
   [180, "Measure trimmed text, reserve room for ink and keep padding, paint and accessibility on the layout box (LLP 1172.001 E11)."],
+  [83, "Mount views and layers on physical pixels without changing text offers or live offsets (LLP 1172.001 E12)."],
 ]
 
 [[piece]]
