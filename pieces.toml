@@ -413,6 +413,7 @@ grow = [
   [36, "Generate image-free SVG headers and pin scene IDs for scroll edges and motion across Apple catalogues (LLP 1236.000 D3)."],
   [24, "Check transparent clip owners and clip-only updates on Apple hosts (LLP 1172.023.000 R15)."],
   [7, "Generate the native typography row with the two text box ordinals (LLP 1172.001 E11)."],
+  [115, "Resolve physical edges once per display with incremental parent fractions (LLP 1172.001 E12)."],
 ]
 
 [[piece]]
