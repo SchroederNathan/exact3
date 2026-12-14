@@ -289,7 +289,7 @@ struct RoleAccess {
   var percent: Bool = false
 }
 enum SceneRole: UInt32 {
-  case none = 0, text = 1, status = 2, button = 3, alert = 4
+  case none = 0, text = 1, status = 2, button = 3, alert = 4, separator = 5
   var control: Bool { self == .button }
   var traits: UIAccessibilityTraits { self == .button ? .button : .staticText }
   var access: RoleAccess? { nil }
