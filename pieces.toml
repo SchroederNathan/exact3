@@ -881,6 +881,7 @@ grow = [
   [166, "Reveal scene elements inside native scroll views and verify shared command delivery for catalogue and plan-specific builds (LLP 1258.001 D3)."],
   [74, "Keep path segments together in pre-wrapped labels and check measurement, reuse and inline offsets (LLP 1258.003 D4)."],
   [67, "Carry the paint rank of a viewless wrapper to its mounted siblings and check their tap order (LLP 1172.023.000 R15)."],
+  [96, "Move UIKit scroll views from their native offset and check both axes and inset limits (LLP 1172.002 E7 and LLP 1258.001 D3)."],
 ]
 
 [[piece]]
@@ -1293,6 +1294,7 @@ grow = [
   [23, "Publish label padding and borders on the native inset row and test restyles (LLP 1172.004 E3)."],
   [33, "Publish the same soft hyphen policy as the measured text and exercise inherited runs (LLP 1258.003 D4)."],
   [42, "Route element reveals to UIKit while retaining virtual list seeks and their order (LLP 1258.001 D3)."],
+  [24, "Resolve relative UIKit scroll commands in order against the projected scene (LLP 1172.002 E7 and LLP 1258.001 D3)."],
 ]
 
 [[piece]]

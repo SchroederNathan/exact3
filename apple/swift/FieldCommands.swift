@@ -28,15 +28,17 @@ extension SessionView {
       guard session == owner else { return true }
       let (kind, argument) = command
       switch kind {
-      case 2:
-        explicit = true
-        focusEditor(argument)
-      case 3:
-        explicit = true
-        endEditing(false)
-      case 16...47:
+      #if FIELD
+        case 2:
+          explicit = true
+          focusEditor(argument)
+        case 3:
+          explicit = true
+          endEditing(false)
+      #endif
+      case 16...47, 55:
         revealElement(commands[start...index])
-      case 48...52:
+      case 48...54:
         continue
       default:
         break
