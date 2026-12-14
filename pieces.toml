@@ -2220,6 +2220,7 @@ grow = [
   [59, "Group horizontal baselines across writing modes and preserve intrinsic contributions on grid tracks (LLP 1186.000 S6.8)."],
   [4, "Check cross-axis stretch on the flex fast path and during incremental reuse (LLP 1186.000 S5.5)."],
   [24, "Resolve intrinsic ratio-only leaf sizes against a definite offer, including positioned stretch and inline margins (LLP 1186.000 S3.3, S5.3)."],
+  [7, "Revalidate the caller that places an absolute or fixed descendant across static parents (LLP 1186.001 W8D)."],
 ]
 
 [[piece]]
