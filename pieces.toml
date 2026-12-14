@@ -892,6 +892,7 @@ grow = [
   [6, "Position the first UIKit baseline from rounded ascent, descent and signed half-leading (LLP 1172.004 E8)."],
   [41, "Use native line-break and cluster advances for styled min-content offers in UIKit (LLP 1186.005 D1)."],
   [38, "Capture the same route's resting list when a floating search field gains focus before UIKit removes safe-area clearance (LLP 1263.002 D2)."],
+  [65, "Sample UIKit appearance and accessibility changes only for documents requesting viewport preferences (LLP 1245.000 S1)."],
 ]
 
 [[piece]]
@@ -1311,6 +1312,7 @@ grow = [
   [94, "Link a returned position calculation and evaluate its live term inside sums and comparisons (LLP 1263.000 D4)."],
   [47, "Resolve box math against the host body and restore its root on rollback (LLP 1186.000 S13.1)."],
   [47, "Link fixed box math and insets from closed helper templates (LLP 1190)."],
+  [32, "Carry viewport preference bits through boot and settlement, and project live appearance and accessibility preferences (LLP 1245.000 S1)."],
 ]
 
 [[piece]]
@@ -2290,6 +2292,7 @@ grow = [
   [22, "Carry the linked calculation and its finite px term in one size operand (LLP 1263.000 D4)."],
   [11, "Accept finite linked position calculations on the four physical edges (LLP 1263.000 D4)."],
   [7, "Pass the current body font to the layout driver at install and on resize (LLP 1186.000 S13.1)."],
+  [3, "Supply initial viewport preferences independently of layout geometry (LLP 1245.000 S1)."],
 ]
 
 [[piece]]

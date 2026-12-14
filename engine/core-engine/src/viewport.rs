@@ -108,6 +108,7 @@ pub(super) fn from_core_env(env: &exact_core::layout_seam::LayoutEnv, font: f32)
         },
         keyboard_height: env.keyboard_height,
         fold: from_core_fold(env.fold),
+        preferences: 0,
     }
 }
 
@@ -647,7 +648,9 @@ where
         let viewport_changed = next != self.window.viewport
             || body != self.window.body
             || self.window.points.is_some_and(|old| points != old);
-        let env_changed = core_env != prev_env || next_insets != self.window.insets;
+        let env_changed = core_env != prev_env
+            || next_insets != self.window.insets
+            || sample_in.preferences != self.window.preferences();
         let next_split_geom = routing::viewport_geometry_from_fold(next, &core_env.fold);
         let prev_split_geom = self.window.split_geometry();
         let split_changed = ROUTES
@@ -689,7 +692,10 @@ where
                 session.set_change_key(Some(now));
             }
             let epoch = session.reader().epoch();
-            let vp_sample = exact_core_plan::viewport_data::Sample::from_env(&core_env);
+            let vp_sample = exact_core_plan::viewport_data::Sample {
+                preferences: sample_in.preferences,
+                ..exact_core_plan::viewport_data::Sample::from_env(&core_env)
+            };
             let resized = session.resize_env_sample(
                 &self.view.sites.roots,
                 next,
@@ -746,6 +752,7 @@ where
         if core_env.regions.present
             || core_env.fold != default_fold
             || core_env.keyboard_height != 0.0
+            || sample_in.preferences != 0
             || self.window.env.is_some()
         {
             self.window.env = Some(Box::new(state::BoxedEnv {
@@ -755,6 +762,7 @@ where
                     .as_ref()
                     .map_or(0., |v| v.announced_keyboard),
                 env: core_env,
+                preferences: sample_in.preferences,
                 font: sample_in.font,
             }));
         }
@@ -803,7 +811,10 @@ where
     /// Return the current committed [`ViewportSample`] held by this engine (`LLP 1245.000` S1).
     pub fn viewport_sample(&self) -> ViewportSample {
         let env = self.window.layout_env();
-        from_core_env(&env, self.window.font_points())
+        ViewportSample {
+            preferences: self.window.preferences(),
+            ..from_core_env(&env, self.window.font_points())
+        }
     }
 
     /// Return the current committed canonical [`exact_engine_api::ViewportFold`].
