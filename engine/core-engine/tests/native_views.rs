@@ -356,6 +356,12 @@ fn text_content_insets_include_borders_and_clear_in_place() {
         padding-left=(stage == 0 ? 13 : stage == 1 ? 18 : 0)
 "##;
     check_field_insets(compile_app(manifest, source).unwrap());
+    let paragraph = source
+        .trim_end()
+        .replace("text \"Caption\" testId=", "text testId=")
+        .replace("\n        ", " ")
+        + ":\n        text \"Caption\"\n        text \"*\" color=\"#cc0000\"\n";
+    check_field_insets(compile_app(manifest, &paragraph).unwrap());
 }
 
 fn check_field_insets(plan: Plan) {
