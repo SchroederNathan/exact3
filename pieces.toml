@@ -908,6 +908,7 @@ grow = [
   [43, "Align explicit line baselines on the display grid and check backing rows separately from layout (LLP 1172.004 E8)."],
   [8, "Keep scene text names accessible when UILabel has no direct text (LLP 1172.023.000 R8)."],
   [1, "Place unpresented covered content inside its stack safe area (LLP 1172.023.000 R6)."],
+  [30, "Publish app-owned view measurements after mounting and suppress stale or duplicate reports (LLP 1024)."],
 ]
 
 [[piece]]
