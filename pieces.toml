@@ -880,6 +880,7 @@ grow = [
   [13, "Check hyphenation selection for labels and the alternate glyph renderer (LLP 1258.003 D4)."],
   [166, "Reveal scene elements inside native scroll views and verify shared command delivery for catalogue and plan-specific builds (LLP 1258.001 D3)."],
   [74, "Keep path segments together in pre-wrapped labels and check measurement, reuse and inline offsets (LLP 1258.003 D4)."],
+  [67, "Carry the paint rank of a viewless wrapper to its mounted siblings and check their tap order (LLP 1172.023.000 R15)."],
 ]
 
 [[piece]]
