@@ -909,6 +909,7 @@ grow = [
   [8, "Keep scene text names accessible when UILabel has no direct text (LLP 1172.023.000 R8)."],
   [1, "Place unpresented covered content inside its stack safe area (LLP 1172.023.000 R6)."],
   [30, "Publish app-owned view measurements after mounting and suppress stale or duplicate reports (LLP 1024)."],
+  [11, "Use UIKit named fonts with the shared style metrics in both Apple launch paths (LLP 1242 D2.2)."],
 ]
 
 [[piece]]
