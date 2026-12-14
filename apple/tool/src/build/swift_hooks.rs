@@ -291,6 +291,7 @@ pub(super) struct SwiftHooks {
     pub scroll: bool,
     pub scroll_touch: bool,
     pub pinned_headers: bool,
+    pub chrome_badges: bool,
     pub viewport: bool,
     pub fold_env: bool,
     pub keyboard_geometry: bool,
@@ -1158,6 +1159,9 @@ impl SwiftHooks {
         }
         if let Some(hooks) = &self.auth {
             out.push_str(hooks);
+        }
+        if !self.chrome_badges {
+            window_hooks::no_chrome_badges(out);
         }
         if !self.header_search {
             super::captured_inputs::no_header_search(out);

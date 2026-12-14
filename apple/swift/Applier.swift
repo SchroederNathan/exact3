@@ -520,6 +520,9 @@ final class SessionView: UIView {
       }
     #endif
     refreshImages()
+    #if NAV_CHROME
+      refreshChromeBadges(self, nil, nil)
+    #endif
     refreshRowRasterTraits(self)
   }
   override func layoutSubviews() {
