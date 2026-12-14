@@ -899,6 +899,7 @@ grow = [
   [9, "Use the same path boundaries for TextKit hit testing and pre-wrapped UIKit text."],
   [28, "Retire deferred UIKit keyframes before recycling their layers (LLP 1172.012 E1)."],
   [55, "Keep native identifier breaks and UTF-16 source positions consistent across drawing and selection (LLP 1258.003 D4, LLP 1172.023.000)."],
+  [2, "Preserve percent-encoded routes and fragments from UIKit user activities. LLP 1212.003 D2."],
 ]
 
 [[piece]]
