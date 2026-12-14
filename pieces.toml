@@ -885,6 +885,7 @@ grow = [
   [23, "Resolve presented editors against the current window and mounted view for keyboard delivery and dismissal (LLP 1263.002 D1–D2)."],
   [6, "Preserve the resolved heading face through optional typography and check semantic headings against UIKit (LLP 1172.004 E8)."],
   [2, "Mount the keyboard probe list under its placed session before reading local insets (LLP 1245.000 S1)."],
+  [133, "Keep a navigation list at its reading position through header search activation and test the keyboard handoff (LLP 1263.002 D2)."],
 ]
 
 [[piece]]
