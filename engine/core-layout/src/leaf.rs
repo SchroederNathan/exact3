@@ -811,13 +811,10 @@ impl super::CoreLayoutDriver {
         if self.txn_active && self.intrinsic_before.is_none() {
             self.intrinsic_before = Some(self.intrinsic.clone());
         }
-        match size {
-            Some(pair) => {
-                self.intrinsic.insert(id, pair);
-            }
-            None => {
-                self.intrinsic.remove(&id);
-            }
+        if let Some(pair) = size {
+            self.intrinsic.insert(id, pair);
+        } else {
+            self.intrinsic.remove(&id);
         }
         if let Some(key) = key {
             self.refresh_leaf(id, key);

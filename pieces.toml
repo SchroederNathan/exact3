@@ -1330,7 +1330,7 @@ grow = [
   [32, "Carry viewport preference bits through boot and settlement, and project live appearance and accessibility preferences (LLP 1245.000 S1)."],
   [45, "Admit literal UIKit selection owners and send their boundaries with the native scene."],
   [16, "Publish text box edges and trim through native paragraphs (LLP 1186.000)."],
-  [61, "Accept measured native views on their current generation and use natural dimensions for auto axes (LLP 1024 P12)."],
+  [58, "Keep the current native view size in layout with mount and generation checks (LLP 1024 and 1172.023.000 R14)."],
 ]
 
 [[piece]]
