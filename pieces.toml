@@ -1309,6 +1309,7 @@ grow = [
   [102, "Select and resolve live px terms on linked pane and window calculations (LLP 1263.000 D4)."],
   [94, "Link a returned position calculation and evaluate its live term inside sums and comparisons (LLP 1263.000 D4)."],
   [47, "Resolve box math against the host body and restore its root on rollback (LLP 1186.000 S13.1)."],
+  [47, "Link fixed box math and insets from closed helper templates (LLP 1190)."],
 ]
 
 [[piece]]

@@ -1168,6 +1168,15 @@ fn style_entries(
                 {
                     computed = true;
                     open_scalar = true;
+                    if let Some(value) = style::fixed_template(p, &b) {
+                        if let Some(
+                            d @ Declaration::Set(StyleValue::Math(_) | StyleValue::Inset(_)),
+                        ) = parse_fn(p, &b, &value)
+                        {
+                            arm(&value, d)?;
+                            continue;
+                        }
+                    }
                     style::open_padding(p, &b, parse_fn, &mut arm)?;
                     for style::LengthTemplate {
                         prefix,
