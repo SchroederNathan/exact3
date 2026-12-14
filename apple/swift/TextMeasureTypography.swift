@@ -149,6 +149,7 @@ final class TextMeasurementResources {
     let final =
       p.whitespace == SceneKernelWhiteSpace.prewrap.rawValue
       ? prewrappedLayout(paragraph) : paragraph
+    let width = fittingWidth(width, final, p.wrap)
     if useBounds {
       let box = CGSize(
         width: width.isFinite ? CGFloat(width) : .greatestFiniteMagnitude,

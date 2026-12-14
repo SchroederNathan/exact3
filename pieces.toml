@@ -890,6 +890,7 @@ grow = [
   [57, "Continue opaque fit sheet fills through the native safe area and verify selection and repainting (LLP 1245.000 S3)."],
   [23, "Reconcile UIKit photo releases with unchanged authored transforms and exercise both accepted and discarded pans (LLP 1215.003 D4)."],
   [6, "Position the first UIKit baseline from rounded ascent, descent and signed half-leading (LLP 1172.004 E8)."],
+  [41, "Use native line-break and cluster advances for styled min-content offers in UIKit (LLP 1186.005 D1)."],
 ]
 
 [[piece]]
