@@ -43,6 +43,8 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(exact_native)]
     pub native_views: bool,
     #[cfg(exact_native)]
+    text_selection: bool,
+    #[cfg(exact_native)]
     pub field_policy: bool,
     #[cfg(exact_native)]
     pub hover: bool,
@@ -141,6 +143,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             columns: links.columns,
             #[cfg(exact_native)]
             native: links.native,
+            #[cfg(exact_native)]
+            text_selection: exact_core_plan::uses_text_selection::<SELECT>(plan),
             #[cfg(exact_native)]
             presentation: links
                 .native
@@ -932,6 +936,13 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
+        if self.text_selection && site.declaration != exact_core_plan::lists::VIEW {
+            let declared = self.plan.node(exact_plan::NodesId(site.declaration));
+            if let Some(enabled) = exact_core_plan::text_selection(&self.plan, &declared) {
+                side(sides, exact_scene::TextSelection::new(node, enabled.into()));
+            }
+        }
+        #[cfg(exact_native)]
         let presentation = self
             .presentation
             .binary_search_by_key(&site.declaration, |(declaration, _)| *declaration)
@@ -1424,56 +1435,6 @@ pub(super) struct Staged {
     pub items: Vec<(usize, Item)>,
     pub rows: exact_scene::Sides,
     pub removals: Vec<exact_scene::Removal>,
-}
-impl Staged {
-    /// Seed: leave out the last changed side row, from the revision and the projection.
-    #[cfg(test)]
-    pub(super) fn drop_last_row(&mut self) {
-        struct Last<'a>(&'a mut exact_scene::Sides, bool);
-        impl exact_scene::Visit for Last<'_> {
-            fn side<R: exact_scene::Side>(&mut self) {
-                if !self.1 {
-                    self.1 = R::of_mut(self.0).pop_last().is_some();
-                }
-            }
-        }
-        exact_scene::each_side(&mut Last(&mut self.rows, false));
-    }
-    /// Install only the changed records, upserts, and removals into `last`.
-    pub(super) fn install(
-        self,
-        last: &mut Projection,
-        rows: exact_scene::Sides,
-        removals: &[exact_scene::Removal],
-    ) {
-        for (at, record) in self.records {
-            last.tables.items[at].node = record;
-        }
-        for r in removals {
-            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
-        }
-        crate::carried::merge_sides(&mut last.tables.sides, rows);
-    }
-    #[cfg(exact_native)]
-    pub(super) fn install_both(
-        self,
-        last: &mut Projection,
-        producer_tables: &mut exact_scene::Tables,
-        rows: &exact_scene::Sides,
-        removals: &[exact_scene::Removal],
-    ) {
-        for (at, record) in self.records {
-            last.tables.items[at].node = record;
-            if at < producer_tables.items.len() {
-                producer_tables.items[at].node = record;
-            }
-        }
-        for r in removals {
-            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
-            crate::carried::remove_table_key(&mut producer_tables.sides, r.table, r.key);
-        }
-        crate::carried::merge_sides_both(&mut last.tables.sides, &mut producer_tables.sides, rows);
-    }
 }
 
 /// The last projection: its tables, each host node's place among their items, and the

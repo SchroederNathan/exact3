@@ -147,3 +147,54 @@ pub(super) fn sort_removals(removals: &mut [exact_scene::Removal]) {
     let rank = |table: u32| order.0.iter().position(|&t| t == table);
     removals.sort_by_key(|r| (rank(r.table), r.key));
 }
+
+impl Staged {
+    /// Seed: leave out the last changed side row, from the revision and the projection.
+    #[cfg(test)]
+    pub(crate) fn drop_last_row(&mut self) {
+        struct Last<'a>(&'a mut exact_scene::Sides, bool);
+        impl exact_scene::Visit for Last<'_> {
+            fn side<R: exact_scene::Side>(&mut self) {
+                if !self.1 {
+                    self.1 = R::of_mut(self.0).pop_last().is_some();
+                }
+            }
+        }
+        exact_scene::each_side(&mut Last(&mut self.rows, false));
+    }
+    /// Install only the changed records, upserts, and removals into `last`.
+    pub(crate) fn install(
+        self,
+        last: &mut Projection,
+        rows: exact_scene::Sides,
+        removals: &[exact_scene::Removal],
+    ) {
+        for (at, record) in self.records {
+            last.tables.items[at].node = record;
+        }
+        for r in removals {
+            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
+        }
+        crate::carried::merge_sides(&mut last.tables.sides, rows);
+    }
+    #[cfg(exact_native)]
+    pub(crate) fn install_both(
+        self,
+        last: &mut Projection,
+        producer_tables: &mut exact_scene::Tables,
+        rows: &exact_scene::Sides,
+        removals: &[exact_scene::Removal],
+    ) {
+        for (at, record) in self.records {
+            last.tables.items[at].node = record;
+            if at < producer_tables.items.len() {
+                producer_tables.items[at].node = record;
+            }
+        }
+        for r in removals {
+            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
+            crate::carried::remove_table_key(&mut producer_tables.sides, r.table, r.key);
+        }
+        crate::carried::merge_sides_both(&mut last.tables.sides, &mut producer_tables.sides, rows);
+    }
+}

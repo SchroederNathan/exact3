@@ -893,6 +893,7 @@ grow = [
   [41, "Use native line-break and cluster advances for styled min-content offers in UIKit (LLP 1186.005 D1)."],
   [38, "Capture the same route's resting list when a floating search field gains focus before UIKit removes safe-area clearance (LLP 1263.002 D2)."],
   [65, "Sample UIKit appearance and accessibility changes only for documents requesting viewport preferences (LLP 1245.000 S1)."],
+  [533, "Link a UIKit read-only interaction, native selection handles and label geometry only for selectable prose."],
 ]
 
 [[piece]]
@@ -1313,6 +1314,7 @@ grow = [
   [47, "Resolve box math against the host body and restore its root on rollback (LLP 1186.000 S13.1)."],
   [47, "Link fixed box math and insets from closed helper templates (LLP 1190)."],
   [32, "Carry viewport preference bits through boot and settlement, and project live appearance and accessibility preferences (LLP 1245.000 S1)."],
+  [45, "Admit literal UIKit selection owners and send their boundaries with the native scene."],
 ]
 
 [[piece]]
