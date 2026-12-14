@@ -837,6 +837,7 @@ grow = [
   [105, "Report the measured controller regions in one placement and test asymmetric margins on UIKit (LLP 1263.000 D2)."],
   [32, "Select native transform presentation and preserve authored rotation with scale (LLP 1172.012)."],
   [17, "Preserve the layout edge and layer anchor during a UIKit height drag (LLP 1215.003)."],
+  [155, "Keep the native font of each header search editor and test restoration across replacements (LLP 1172.015 E9)."],
   [76, "Commit scale and translation with their animations and check the first frame in the UIKit appearance probe (LLP 1172.012 E1)."],
   [20, "Ignore a stale keyboard guide across rotation and test safe-width docking, floating guides and shortcut bars (LLP 1172.015 E10)."],
   [212, "Preserve native title weights and live subtitles on an item and exercise the UIKit projection and mutations (LLP 1172.007 E7)."],
