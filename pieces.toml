@@ -907,6 +907,7 @@ grow = [
   [83, "Mount views and layers on physical pixels without changing text offers or live offsets (LLP 1172.001 E12)."],
   [43, "Align explicit line baselines on the display grid and check backing rows separately from layout (LLP 1172.004 E8)."],
   [8, "Keep scene text names accessible when UILabel has no direct text (LLP 1172.023.000 R8)."],
+  [1, "Place unpresented covered content inside its stack safe area (LLP 1172.023.000 R6)."],
 ]
 
 [[piece]]
