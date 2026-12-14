@@ -1288,6 +1288,7 @@ grow = [
   [32, "Carry a live draggable link offer in the native scene (LLP 1263.003 D1)."],
   [23, "Publish label padding and borders on the native inset row and test restyles (LLP 1172.004 E3)."],
   [33, "Publish the same soft hyphen policy as the measured text and exercise inherited runs (LLP 1258.003 D4)."],
+  [42, "Route element reveals to UIKit while retaining virtual list seeks and their order (LLP 1258.001 D3)."],
 ]
 
 [[piece]]
