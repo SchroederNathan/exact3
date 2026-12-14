@@ -205,15 +205,19 @@ extension SessionView {
     #endif
     let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
     suppressLayerActions(mask)
+    // A box is styled before mount gives it its new bounds. Use the size
+    // from the same publication as the clip and paint, even on first mount.
+    var bounds = view.bounds
+    if view is SceneBox, let node = snapshot?.node(id) { bounds.size = node.frame.size }
     (mask.frame, mask.path) = (
-      view.bounds,
+      bounds,
       CGPath(
         rect: CGRect(
           x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height)),
         transform: nil)
     )
     if rounded, let p = painted {
-      mask.path = roundedClipPath(p, in: r, size: view.bounds.size)
+      mask.path = roundedClipPath(p, in: r, size: bounds.size)
     }
     if view.layer.cornerRadius != 0 { view.layer.cornerRadius = 0 }
     if view.layer.mask !== mask { view.layer.mask = mask }
