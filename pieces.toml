@@ -896,6 +896,7 @@ grow = [
   [533, "Link a UIKit read-only interaction, native selection handles and label geometry only for selectable prose."],
   [5, "Keep native selection heights and widths within the text on each displayed line."],
   [3, "Share custom word breaks between drawn text and native selection geometry."],
+  [9, "Use the same path boundaries for TextKit hit testing and pre-wrapped UIKit text."],
 ]
 
 [[piece]]
