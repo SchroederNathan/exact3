@@ -1103,6 +1103,7 @@ fn style_entries(
                         (F::CaretColor, V::Pair(p)) => format!("caret_color(Some({p:?}))"),
                         (F::GlassTint, V::Pair(p)) => format!("glass_tint({p:?})"),
                         (F::ScrollEdgeEffect, V::Fit(c)) => format!("scroll_edge_effect({c})"),
+                        (F::ScrollEdgeHidden, V::Fit(c)) => format!("scroll_edge_hidden({c})"),
                         (F::PressOpacity, V::Opacity(bits)) => format!("press_opacity({bits})"),
                         (F::PressOpacityTo, V::Opacity(bits)) => {
                             format!("press_opacity_to({bits})")

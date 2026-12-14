@@ -24,6 +24,7 @@ pub enum PaintField {
     CaretColor,
     GlassTint,
     ScrollEdgeEffect,
+    ScrollEdgeHidden,
     PressOpacity,
     PressOpacityTo,
     PressScale,
@@ -52,6 +53,7 @@ impl PaintField {
                 | Self::PressBackgroundColor
                 | Self::Border(_)
                 | Self::ScrollEdgeEffect
+                | Self::ScrollEdgeHidden
         )
     }
 }
@@ -102,6 +104,8 @@ pub fn field(name: &str) -> Option<PaintField> {
         Some(PaintField::GlassTint)
     } else if name == "scroll_edge_effect" {
         Some(PaintField::ScrollEdgeEffect)
+    } else if name == "scroll_edge_effect_hidden" {
+        Some(PaintField::ScrollEdgeHidden)
     } else if name == "press_opacity" {
         Some(PaintField::PressOpacity)
     } else if name == "press_opacity_to" {

@@ -307,7 +307,7 @@ pub(super) fn populate_all_sides_for_node(
             (TabBarItem { node, bar: outlet, ..TabBarItem::default() }, String::new()),
         );
         sides.shadows.insert(key, (BoxShadow { node, ..BoxShadow::default() }, String::new()));
-        sides.scroll_edges.insert(key, (ScrollEdge { node, effect: 1 }, String::new()));
+        sides.scroll_edges.insert(key, (ScrollEdge::new(node, 1, 0, 0, 0), String::new()));
         sides.transforms.insert(key, (Transform { node, ..Transform::default() }, String::new()));
         sides
             .menu_commands
@@ -653,11 +653,18 @@ fn scroll_edge_effect_outside_range_is_refused() {
         whole: 1,
         ..Header::default()
     };
-    let mut bad = Sides::default();
-    bad.scroll_edges.insert(1, (ScrollEdge::new(1, 4), String::new()));
-    let rev = encode(h, &[1], &[&root], &bad, vec![]).unwrap();
-    let err = Snapshot::default().apply(&rev).unwrap_err();
-    assert!(err.contains("ScrollEdge.effect outside 0..=3"), "unexpected refusal: {err}");
+    for (row, field) in [
+        (ScrollEdge::new(1, 4, 0, 0, 0), "effect"),
+        (ScrollEdge::new(1, 0, 64, 0, 0), "soft"),
+        (ScrollEdge::new(1, 0, 0, 64, 0), "hard"),
+        (ScrollEdge::new(1, 0, 0, 0, 64), "hidden"),
+    ] {
+        let mut bad = Sides::default();
+        bad.scroll_edges.insert(1, (row, String::new()));
+        let rev = encode(h, &[1], &[&root], &bad, vec![]).unwrap();
+        let err = Snapshot::default().apply(&rev).unwrap_err();
+        assert!(err.contains(&format!("ScrollEdge.{field} outside")), "unexpected refusal: {err}");
+    }
 }
 
 #[cfg(feature = "native_headers")]
@@ -666,11 +673,11 @@ fn scroll_edge_appends_without_shifting_existing_catalogue_discriminants() {
     let admission = crate::ADMISSION_HEADERS[0].1;
     assert!(admission.contains("case `documenttitle` = 40"), "DocumentTitle shifted in admission");
     assert!(admission.contains("case `colourscope` = 41"), "ColourScope shifted in admission");
-    assert!(admission.contains("case `scrolledge` = 42"), "ScrollEdge missing at 42 in admission");
+    assert!(admission.contains("case `scrolledge` = 47"), "ScrollEdge missing at 47 in admission");
     let native_tier2 = crate::TIER2_HEADERS[2].1;
-    assert!(native_tier2.contains("case `glyphlines` = 40"), "GlyphLines shifted in native-tier2");
+    assert!(native_tier2.contains("case `glyphlines` = 41"), "GlyphLines shifted in native-tier2");
     assert!(
-        native_tier2.contains("case `scrolledge` = 41"),
-        "ScrollEdge missing at 41 in native-tier2"
+        native_tier2.contains("case `scrolledge` = 46"),
+        "ScrollEdge missing at 46 in native-tier2"
     );
 }

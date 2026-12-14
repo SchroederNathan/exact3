@@ -92,7 +92,8 @@ pub struct PaintInputs<'a> {
     pub accent_color: Option<ScopeColor>,
     pub caret_color: Option<ScopeColor>,
     pub glass_tint: Option<[u32; 2]>,
-    pub scroll_edge_effect: Option<u8>,
+    pub scroll_edge_effect: u16,
+    pub scroll_edge_hidden: u8,
     pub press_opacity: Option<f32>,
     pub press_opacity_to: Option<f32>,
     pub press_scale: Option<f32>,
@@ -413,7 +414,14 @@ impl PaintOp {
         Self {
             field: PaintField::ScrollEdgeEffect,
             value: PaintValue::Fit(code),
-            apply: |out, [code, _], _, _| out.scroll_edge_effect = Some(code as u8),
+            apply: |out, [code, _], _, _| out.scroll_edge_effect = code as u16,
+        }
+    }
+    pub fn scroll_edge_hidden(code: u32) -> Self {
+        Self {
+            field: PaintField::ScrollEdgeHidden,
+            value: PaintValue::Fit(code),
+            apply: |out, [code, _], _, _| out.scroll_edge_hidden = code as u8,
         }
     }
     pub fn press_opacity(bits: u32) -> Self {
@@ -518,6 +526,7 @@ impl Op {
                     | PaintField::CaretColor
                     | PaintField::GlassTint
                     | PaintField::ScrollEdgeEffect
+                    | PaintField::ScrollEdgeHidden
                     | PaintField::PressOpacity
                     | PaintField::PressOpacityTo
                     | PaintField::PressScale

@@ -29,6 +29,7 @@ pub mod metrics;
 mod node;
 pub mod paint_order;
 pub mod safe_area;
+mod scroll_edge;
 mod symbols;
 pub mod text;
 

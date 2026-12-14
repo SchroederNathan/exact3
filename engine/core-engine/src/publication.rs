@@ -196,7 +196,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                 || _uses.contains_key("prop.reorderGroup"),
             #[cfg(exact_native)]
             scroll_edge: SELECT & exact_core_plan::STYLED != 0
-                && _uses.contains_key("style.scroll_edge_effect"),
+                && (_uses.contains_key("style.scroll_edge_effect")
+                    || _uses.contains_key("style.scroll_edge_effect_hidden")),
             #[cfg(exact_native)]
             refresh: _uses.contains_key("handlers.event.refresh")
                 || _uses.contains_key("prop.refreshing"),
