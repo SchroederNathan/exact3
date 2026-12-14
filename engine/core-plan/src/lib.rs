@@ -234,6 +234,7 @@ impl Links {
                     (host == AdmissionHost::UIKit && matches!(key, "style.rotate" | "style.rotate_axis")).then_some(Lower::Metadata)
                 })
                 .or_else(|| (uikit && key == "handlers.event.pan").then_some(Lower::Metadata))
+                .or_else(|| (uikit && key == "handlers.event.error").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"))

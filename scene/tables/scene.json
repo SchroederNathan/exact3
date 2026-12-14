@@ -5023,6 +5023,10 @@
     [
       "pan",
       29
+    ],
+    [
+      "image-error",
+      38
     ]
   ],
   "native_field_events": [],
