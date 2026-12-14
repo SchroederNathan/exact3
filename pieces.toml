@@ -931,6 +931,7 @@ grow = [
     [130, "Read hostless box measurements from one settled scene and apply authored viewport sizes and comparisons."],
     [5, "Name the page resource when a state wait reads its tail status (LLP 1262)."],
     [33, "Check that an authored data wait accepts fetch replies without advancing the virtual clock (LLP 1172.025.000 §1.1)."],
+    [10, "Compare frame and measure action reads against headless layout before and after resize (LLP 1172.025 A8)."],
 ]
 
 [[piece]]
@@ -1301,6 +1302,7 @@ grow = [
   [33, "Publish the same soft hyphen policy as the measured text and exercise inherited runs (LLP 1258.003 D4)."],
   [42, "Route element reveals to UIKit while retaining virtual list seeks and their order (LLP 1258.001 D3)."],
   [24, "Resolve relative UIKit scroll commands in order against the projected scene (LLP 1172.002 E7 and LLP 1258.001 D3)."],
+  [17, "Read settled scene boxes in a development action before any host takes a revision (LLP 1172.025 A8)."],
 ]
 
 [[piece]]
