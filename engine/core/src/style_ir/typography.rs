@@ -48,8 +48,46 @@ pub struct TypographyRows {
     pub hyphens: u8,
     /// `0` = `auto`, `1` = `balance` (CSS Text 4 `text-wrap-style`).
     pub text_wrap_style: u8,
+    /// Two trim bits followed by the edge ordinal fit the spare byte in this row.
+    pub text_box: u8,
     /// `0` = `none`, `1` = `uppercase`, `2` = `lowercase`, `3` = `capitalize`.
     pub text_transform: u8,
+}
+
+impl TypographyRows {
+    pub fn text_box_trim(&self) -> u8 {
+        self.text_box & 3
+    }
+
+    pub fn text_box_edge(&self) -> u8 {
+        self.text_box >> 2
+    }
+}
+
+impl P {
+    pub fn font_math(self) -> bool {
+        matches!(self, Self::FONT_SIZE | Self::LINE_HEIGHT)
+    }
+    /// Properties whose computed length can depend on the box's resolved font.
+    pub fn font_relative_length(self) -> bool {
+        self.limit().is_some()
+            || self.scroll_spacing()
+            || self.padding_side().is_some()
+            || self.margin_side().is_some()
+            || matches!(
+                self,
+                Self::WIDTH
+                    | Self::HEIGHT
+                    | Self::TOP
+                    | Self::RIGHT
+                    | Self::BOTTOM
+                    | Self::LEFT
+                    | Self::FLEX_BASIS
+                    | Self::ROW_GAP
+                    | Self::COLUMN_GAP
+                    | Self::LETTER_SPACING
+            )
+    }
 }
 
 impl ComputedStyle {
@@ -103,6 +141,8 @@ impl ComputedStyle {
                 (P::OVERFLOW_WRAP, Some(V::Keyword(n))) => rows.overflow_wrap = n as u8,
                 (P::HYPHENS, Some(V::Keyword(n))) => rows.hyphens = n as u8 + 1,
                 (P::TEXT_WRAP_STYLE, Some(V::Keyword(n))) => rows.text_wrap_style = n as u8,
+                (P::TEXT_BOX_TRIM, Some(V::Keyword(n))) => rows.text_box |= n as u8,
+                (P::TEXT_BOX_EDGE, Some(V::Keyword(n))) => rows.text_box |= (n as u8) << 2,
                 (P::TEXT_TRANSFORM, Some(V::Keyword(n))) => rows.text_transform = n as u8,
                 _ => continue,
             }
@@ -138,6 +178,7 @@ impl ComputedStyle {
             P::HYPHENS,
             P::TEXT_WRAP_STYLE,
             P::TEXT_TRANSFORM,
+            P::TEXT_BOX_EDGE,
         ]
         .iter()
         .any(|&p| self.extension(p) != other.extension(p))
@@ -155,6 +196,7 @@ impl ComputedStyle {
             P::HYPHENS,
             P::TEXT_WRAP_STYLE,
             P::TEXT_TRANSFORM,
+            P::TEXT_BOX_EDGE,
         ] {
             if let Some(value) = parent.extension(p).filter(|_| self.extension(p).is_none()) {
                 self.set_extension(p, value)?;

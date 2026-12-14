@@ -91,15 +91,14 @@ impl StylePropId {
     pub const SCROLLBAR_WIDTH: Self = Self(75);
     pub const SCROLL_PADDING: [Self; 4] = [Self(76), Self(77), Self(78), Self(79)];
     pub const SCROLL_MARGIN: [Self; 4] = [Self(80), Self(81), Self(82), Self(83)];
-    const LAST: Self = Self::SCROLL_MARGIN[3];
-    pub fn font_math(self) -> bool {
-        matches!(self, Self::FONT_SIZE | Self::LINE_HEIGHT)
-    }
+    pub const TEXT_BOX_TRIM: Self = Self(84);
+    pub const TEXT_BOX_EDGE: Self = Self(85);
+    const LAST: Self = Self::TEXT_BOX_EDGE;
     pub fn scroll_spacing(self) -> bool {
-        (Self::SCROLL_PADDING[0]..=Self::LAST).contains(&self)
+        (Self::SCROLL_PADDING[0]..=Self::SCROLL_MARGIN[3]).contains(&self)
     }
     pub fn scroll_margin(self) -> bool {
-        (Self::SCROLL_MARGIN[0]..=Self::LAST).contains(&self)
+        (Self::SCROLL_MARGIN[0]..=Self::SCROLL_MARGIN[3]).contains(&self)
     }
     pub fn margin_side(self) -> Option<usize> {
         self.side(Self::MARGIN_TOP)
@@ -138,26 +137,6 @@ impl StylePropId {
             return Err(MalformedStyle);
         }
         Ok(Self(token | 0x8000))
-    }
-    /// Properties whose computed length can depend on the box's resolved font.
-    pub fn font_relative_length(self) -> bool {
-        self.limit().is_some()
-            || self.scroll_spacing()
-            || self.padding_side().is_some()
-            || self.margin_side().is_some()
-            || matches!(
-                self,
-                Self::WIDTH
-                    | Self::HEIGHT
-                    | Self::TOP
-                    | Self::RIGHT
-                    | Self::BOTTOM
-                    | Self::LEFT
-                    | Self::FLEX_BASIS
-                    | Self::ROW_GAP
-                    | Self::COLUMN_GAP
-                    | Self::LETTER_SPACING
-            )
     }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
@@ -243,7 +222,8 @@ impl StylePropId {
                 matches!(v, Keyword(0..=2))
             }
             Self::TEXT_WRAP_STYLE => matches!(v, Keyword(0..=1)),
-            Self::TEXT_TRANSFORM => matches!(v, Keyword(0..=3)),
+            Self::TEXT_TRANSFORM | Self::TEXT_BOX_TRIM => matches!(v, Keyword(0..=3)),
+            Self::TEXT_BOX_EDGE => matches!(v, Keyword(0..=6)),
             Self::ASPECT_RATIO => match v {
                 Auto => true,
                 Ratio([w, h]) | AutoRatio([w, h]) => {
@@ -1470,6 +1450,8 @@ impl ComputedStyle {
                 | P::OVERFLOW_WRAP
                 | P::HYPHENS
                 | P::TEXT_WRAP_STYLE
+                | P::TEXT_BOX_TRIM
+                | P::TEXT_BOX_EDGE
                 | P::TEXT_TRANSFORM,
                 v,
             ) => self.set_extension(p, v)?,
