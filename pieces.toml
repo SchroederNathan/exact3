@@ -884,6 +884,7 @@ grow = [
   [96, "Move UIKit scroll views from their native offset and check both axes and inset limits (LLP 1172.002 E7 and LLP 1258.001 D3)."],
   [23, "Resolve presented editors against the current window and mounted view for keyboard delivery and dismissal (LLP 1263.002 D1–D2)."],
   [6, "Preserve the resolved heading face through optional typography and check semantic headings against UIKit (LLP 1172.004 E8)."],
+  [2, "Mount the keyboard probe list under its placed session before reading local insets (LLP 1245.000 S1)."],
 ]
 
 [[piece]]
