@@ -1305,6 +1305,7 @@ grow = [
   [24, "Resolve relative UIKit scroll commands in order against the projected scene (LLP 1172.002 E7 and LLP 1258.001 D3)."],
   [17, "Read settled scene boxes in a development action before any host takes a revision (LLP 1172.025 A8)."],
   [102, "Select and resolve live px terms on linked pane and window calculations (LLP 1263.000 D4)."],
+  [94, "Link a returned position calculation and evaluate its live term inside sums and comparisons (LLP 1263.000 D4)."],
 ]
 
 [[piece]]
@@ -2281,6 +2282,7 @@ grow = [
   [29, "Carry physical region bands with a validated owner allocation (LLP 1263.000 D2)."],
   [14, "Compute the inherited line length separately from font size and validate its expression id (LLP 1172.004 E3)."],
   [22, "Carry the linked calculation and its finite px term in one size operand (LLP 1263.000 D4)."],
+  [11, "Accept finite linked position calculations on the four physical edges (LLP 1263.000 D4)."],
 ]
 
 [[piece]]
