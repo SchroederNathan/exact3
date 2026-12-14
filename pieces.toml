@@ -442,6 +442,7 @@ grow = [
   [35, "Bake SVG-only Forma icons into the optional UIKit vector catalogue (LLP 1177.019)."],
   [14, "Check rotation against the gesture presenter’s affine transform (LLP 1172.012)."],
   [4, "Admit an explicit literal break-word for native Apple word wrapping (LLP 1258.003 D4)."],
+  [7, "Limit authored overflow wrapping and suppressed hyphenation to native labels (LLP 1258.003 D4)."],
 ]
 
 [[piece]]
@@ -876,6 +877,7 @@ grow = [
   [17, "Decode a held link offer once for either Apple host (LLP 1263.003 D1)."],
   [95, "Draw padded text and links inside their content boxes and exercise inset changes on cached labels (LLP 1172.004 E3)."],
   [36, "Check native wrap admission and the visible lines of an overlong token (LLP 1258.003 D4)."],
+  [13, "Check hyphenation selection for labels and the alternate glyph renderer (LLP 1258.003 D4)."],
 ]
 
 [[piece]]
@@ -1285,6 +1287,7 @@ grow = [
   [33, "Compile touch-down cues and publish them for interactive UIKit nodes."],
   [32, "Carry a live draggable link offer in the native scene (LLP 1263.003 D1)."],
   [23, "Publish label padding and borders on the native inset row and test restyles (LLP 1172.004 E3)."],
+  [33, "Publish the same soft hyphen policy as the measured text and exercise inherited runs (LLP 1258.003 D4)."],
 ]
 
 [[piece]]
