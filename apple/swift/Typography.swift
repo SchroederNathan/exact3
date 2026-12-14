@@ -25,6 +25,30 @@ func lineAttributes(
   if spacing != 0 { attributes[.kern] = spacing }
   return attributes
 }
+
+// UIKit takes an ordinary break after a slash in a path. CSS pre-wrap keeps
+// adjacent ASCII path segments together until it needs an emergency break.
+// Insert word joiners only in the sizing and drawing copies. Keep the mounted
+// string, accessibility, selection and inline source offsets unchanged.
+func prewrappedLayout(_ text: NSAttributedString) -> NSAttributedString {
+  var result: NSMutableAttributedString?
+  var start = 0
+  var slash = false
+  for (offset, unit) in text.string.utf16.enumerated() {
+    if slash && (0x21...0x7E).contains(unit) {
+      if result == nil { result = NSMutableAttributedString() }
+      result?.append(text.attributedSubstring(from: NSRange(start..<offset)))
+      let attributes = text.attributes(at: offset - 1, effectiveRange: nil)
+      result?.append(NSAttributedString(string: "\u{2060}", attributes: attributes))
+      start = offset
+    }
+    slash = unit == 0x2F
+  }
+  guard let result else { return text }
+  result.append(text.attributedSubstring(from: NSRange(start..<text.length)))
+  return result
+}
+
 private protocol TypographyApplied: UILabel {
   var applied: (ObjectIdentifier, String, TypographyAttrKey, UInt32)? { get set }
 }
@@ -40,6 +64,9 @@ class TypographyLabel: UILabel, TypographyApplied {
       }
     }
   #endif
+  fileprivate var wrapPaths = false {
+    didSet { if wrapPaths != oldValue { setNeedsDisplay() } }
+  }
   private var inSelfDrawingControl = false
   fileprivate var applied: (ObjectIdentifier, String, TypographyAttrKey, UInt32)?
   override var attributedText: NSAttributedString? {
@@ -76,13 +103,14 @@ class TypographyLabel: UILabel, TypographyApplied {
     skipKernScan = true
     attributedText = nil
     text = nil
-    (applied, skipKernScan) = (nil, false)
+    (applied, skipKernScan, wrapPaths) = (nil, false, false)
   }
   // UIKit retains private tracking after removing its public attribute. A projection
   // of the whole current string has no history and keeps the mounted view's identity.
   private func projection(_ label: UILabel, paint: Bool = false) -> UILabel {
     if paint { label.textColor = textColor.resolvedColor(with: traitCollection) }
-    (label.attributedText, label.numberOfLines) = (attributedText, numberOfLines)
+    let content = wrapPaths ? attributedText.map(prewrappedLayout) : attributedText
+    (label.attributedText, label.numberOfLines) = (content, numberOfLines)
     return label
   }
   override func didMoveToSuperview() {
@@ -105,12 +133,12 @@ class TypographyLabel: UILabel, TypographyApplied {
       suppressedDraw = true
       return
     }
-    var content = hadTracking ? bounds : rect
+    var content = hadTracking || wrapPaths ? bounds : rect
     #if NATIVE_HINTS
       content = content.inset(by: contentInsets)
       guard content.size.width > 0, content.size.height > 0 else { return }
     #endif
-    hadTracking
+    hadTracking || wrapPaths
       ? projection(UILabel(frame: bounds), paint: true).drawText(in: content)
       : super.drawText(in: content)
   }
@@ -172,6 +200,7 @@ extension SessionView {
     return raw - 1 == SceneKernelDirection.rtl.rawValue ? .rightToLeft : .leftToRight
   }
   func needsTypographyDraw(_ id: UInt32) -> Bool {
+    if textStyle(id)?.whitespace == SceneKernelWhiteSpace.prewrap.rawValue { return true }
     #if NATIVE_HINTS
       if snapshot?.row(id, .fieldinsets) as ExactSceneFieldInsets? != nil { return true }
     #endif
@@ -224,7 +253,9 @@ extension SessionView {
       CGFloat(row?.spacing ?? 0), writingDirection(id), row?.decoration ?? 0
     )
     let hyphenate = row?.hyphens == SceneKernelHyphens.auto.rawValue
+    let prewrap = white == SceneKernelWhiteSpace.prewrap.rawValue
     if let paragraph = inlineParagraph(self, id, label, height, dir, hyphenate, white) {
+      (label as? TypographyLabel)?.wrapPaths = prewrap && paragraph.string.utf8.contains(0x2F)
       (label as? TypographyApplied)?.applied = nil
       if label.attributedText?.isEqual(to: paragraph) != true { label.attributedText = paragraph }
       return
@@ -243,7 +274,9 @@ extension SessionView {
       label as? TypographyApplied, label as? TypographyLabel
     )
     if let prev = cached?.applied, prev == next { return }
+    typo?.wrapPaths = prewrap && text.utf8.contains(0x2F)
     if !hyphenate && height == nil && spacing == 0 && dec == 0 && dir == .natural
+      && typo?.wrapPaths != true
       && typo?.hadTracking != true && !text.contains("\t")
       && isCleanParagraph(text, SceneKernelWhiteSpace(rawValue: white)!)
     {
