@@ -878,7 +878,7 @@ grow = [
   [95, "Draw padded text and links inside their content boxes and exercise inset changes on cached labels (LLP 1172.004 E3)."],
   [36, "Check native wrap admission and the visible lines of an overlong token (LLP 1258.003 D4)."],
   [13, "Check hyphenation selection for labels and the alternate glyph renderer (LLP 1258.003 D4)."],
-  [195, "Reveal scene elements inside native scroll views and verify alignment and command selection (LLP 1258.001 D3)."],
+  [166, "Reveal scene elements inside native scroll views and verify shared command delivery for catalogue and plan-specific builds (LLP 1258.001 D3)."],
 ]
 
 [[piece]]
