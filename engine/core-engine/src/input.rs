@@ -520,6 +520,13 @@ where
             #[cfg(exact_native)]
             Event::Native {
                 target,
+                kind: exact_scene::NativeEvent::IntrinsicSize,
+                request,
+                value,
+            } => self.dispatch_native_size(*target, *request, value),
+            #[cfg(exact_native)]
+            Event::Native {
+                target,
                 kind: exact_scene::NativeEvent::Refresh,
                 request,
                 value,

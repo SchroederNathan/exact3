@@ -795,6 +795,7 @@ impl super::CoreLayoutDriver {
                 | LayoutKind::WebView
                 | LayoutKind::Field
                 | LayoutKind::TextArea
+                | LayoutKind::NativeView
         ) {
             return Err(CoreFault::TypeMismatch);
         }

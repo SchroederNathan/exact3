@@ -5027,6 +5027,10 @@
     [
       "image-error",
       38
+    ],
+    [
+      "intrinsic-size",
+      39
     ]
   ],
   "native_field_events": [],
