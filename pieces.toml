@@ -897,6 +897,7 @@ grow = [
   [5, "Keep native selection heights and widths within the text on each displayed line."],
   [3, "Share custom word breaks between drawn text and native selection geometry."],
   [9, "Use the same path boundaries for TextKit hit testing and pre-wrapped UIKit text."],
+  [28, "Retire deferred UIKit keyframes before recycling their layers (LLP 1172.012 E1)."],
 ]
 
 [[piece]]
