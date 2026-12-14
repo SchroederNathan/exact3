@@ -612,16 +612,11 @@ fn uikit_carries_literal_rotation_and_rejects_unresolved_angles() {
         .admit_on(AdmissionHost::Portable, &plan, |_, _| {})
         .unwrap();
     assert!(portable.missing.contains_key("style.rotate"));
-    // AppKit knows rotation but cannot present the two non-planar axes.
     let mac = links
         .admit_on(AdmissionHost::AppKit, &plan, |_, _| {})
         .unwrap();
     assert!(!mac.missing.contains_key("style.rotate"));
-    assert!(
-        mac.missing.contains_key("value.style.rotate_axis"),
-        "{:?}",
-        mac.missing
-    );
+    assert!(mac.missing.contains_key("value.style.rotate_axis"));
     let gesture = |rotate| {
         contract::compile(&format!(
             "component App:\n  view:\n    view gesture=\"pan\" rotate=\"{rotate}\"\n"
