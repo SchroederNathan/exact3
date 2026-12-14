@@ -854,6 +854,41 @@ fn has_heading(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     })
 }
 
+pub fn container_nodes(plan: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    plan.nodes
+        .iter()
+        .filter_map(|node| node.parent)
+        .chain(plan.regions.iter().filter_map(|region| region.parent))
+        .chain(plan.component_uses.iter().filter_map(|u| u.parent))
+        .chain(plan.component_slots.iter().filter_map(|sl| sl.parent))
+}
+
+// Trimming depends on the first and last baseline of one native label.
+// Inline runs and controls have a different owner for those baselines.
+pub fn trim_label(plan: &Plan, site: NodesId) -> bool {
+    use exact_schema::NodeType;
+    let node = plan.node(site);
+    node.node_type == NodeType::Text as u8
+        && !node
+            .bindings
+            .iter()
+            .any(|b| exact_core_plan::selectable_prose(plan, &node, &plan.binding(b)))
+        && !container_nodes(plan).any(|parent| parent == site)
+        && !ancestor_nodes(plan, node.parent, node.arm)
+            .into_iter()
+            .any(|id| {
+                let parent = plan.node(id);
+                let kind = parent.node_type;
+                parent
+                    .bindings
+                    .iter()
+                    .any(|b| exact_core_plan::selectable_prose(plan, &parent, &plan.binding(b)))
+                    || kind == NodeType::Control as u8
+                    || kind == NodeType::Text as u8
+                    || kind == NodeType::TextInput as u8
+            })
+}
+
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let vectors = vector_sites(plan);
     plan.nodes
@@ -873,7 +908,9 @@ pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
                         || crate::gesture::presentation_style(plan, &b, gesture)
                         || exact_core_plan::presentation::scale_origin(plan, &n, &b)
                         || exact_scene::uikit_style(b.id.into()).is_some_and(|r| r.1)
-                        || native_row_default(plan, &n, &b, false);
+                        || native_row_default(plan, &n, &b, false)
+                        || (b.id == exact_schema::StyleId::TextBoxTrim as u16
+                            && trim_label(plan, NodesId(i as u32)));
                     (!carried && !(heading_only && has_heading(plan, &n)))
                         .then_some((i as u32, name))
                 })

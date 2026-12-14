@@ -361,7 +361,7 @@ extension SessionView {
       solidDirect = true
     #endif
     if solidDirect, let view = views[id], view is SceneBox || view is UILabel,
-      view.layer.mask == nil,
+      !separateTextPaint(self, view), view.layer.mask == nil,
       p.top == 0 && p.right == 0 && p.bottom == 0 && p.left == 0
         && p.top_left_x == p.top_left_y && p.top_left_x == p.top_right_x
         && p.top_left_x == p.top_right_y && p.top_left_x == p.bottom_right_x
@@ -671,3 +671,4 @@ private func refreshMotionAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)
 private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func separateTextPaint<T: UIView>(_: T, _: UIView) -> Bool { false }
