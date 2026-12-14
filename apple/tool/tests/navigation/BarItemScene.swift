@@ -36,6 +36,8 @@ struct ExactSceneChrome {
   var scroll: UInt32
   var header: UInt32
   var back: UInt32 = 0
+  var title_weight: UInt32 = 0
+  var subtitle: UInt32 = 0
 }
 
 struct ExactSceneChromeItem {
