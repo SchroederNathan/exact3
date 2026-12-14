@@ -888,6 +888,7 @@ grow = [
   [2, "Mount the keyboard probe list under its placed session before reading local insets (LLP 1245.000 S1)."],
   [133, "Keep a navigation list at its reading position through header search activation and test the keyboard handoff (LLP 1263.002 D2)."],
   [57, "Continue opaque fit sheet fills through the native safe area and verify selection and repainting (LLP 1245.000 S3)."],
+  [23, "Reconcile UIKit photo releases with unchanged authored transforms and exercise both accepted and discarded pans (LLP 1215.003 D4)."],
 ]
 
 [[piece]]
