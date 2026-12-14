@@ -253,6 +253,8 @@ fn programs() -> Vec<Value> {
     labels.items.retain(|i| [100, 2, 4].contains(&i.node.node));
     let mut changed = labels.clone();
     changed.sides.texts.get_mut(&2).unwrap().1 = "Changed".into();
+    let mut empty = labels.clone();
+    empty.sides.texts.get_mut(&2).unwrap().1.clear();
     let mut branch = base.clone();
     branch.roots.push(200);
     branch
@@ -322,6 +324,10 @@ fn programs() -> Vec<Value> {
         app("scroller-removes-last-rows", vec![scroll.clone(), shrunk]),
         app("scroller-moves-rows-up", vec![scroll, up]),
         app("accessible-viewless-box", vec![accessible]),
+        app(
+            "clears-and-restores-label",
+            vec![labels.clone(), empty, labels.clone()],
+        ),
         app("changes-one-label", vec![labels, changed]),
         app("changes-a-control-label", vec![base.clone(), text]),
         app("moves-one-branch", vec![branch, moved_branch]),
