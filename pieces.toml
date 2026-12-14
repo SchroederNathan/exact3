@@ -894,6 +894,7 @@ grow = [
   [38, "Capture the same route's resting list when a floating search field gains focus before UIKit removes safe-area clearance (LLP 1263.002 D2)."],
   [65, "Sample UIKit appearance and accessibility changes only for documents requesting viewport preferences (LLP 1245.000 S1)."],
   [533, "Link a UIKit read-only interaction, native selection handles and label geometry only for selectable prose."],
+  [5, "Keep native selection heights and widths within the text on each displayed line."],
 ]
 
 [[piece]]
