@@ -239,6 +239,10 @@ struct MultilineLineHeightMain {
     check(layout.attribute(.foregroundColor, at: first.length + 1, effectiveRange: nil) as? UIColor == .blue,
       "path projection lost the next run's attributes")
     check(runs.string == first.string + second.string, "projection changed the inline source")
+    let flags = "release-42 -fast -32 (-1) x:+value 3-7"
+    let expectedFlags = "release-\u{200B}42 -\u{200B}fast -32 (-1) x:\u{2060}+value 3-\u{200B}7"
+    let identifiers = prewrappedLayout(NSAttributedString(string: flags))
+    check(identifiers.string == expectedFlags, "wrong breaks in pre-wrapped identifiers")
     let path = "  SDK_DIR=/data/test/.sdk/versions/node/bin/node/start"
     let size = CGSize(width: 236, height: 500)
     let prewrap = SceneKernelWhiteSpace.prewrap.rawValue
@@ -266,14 +270,23 @@ struct MultilineLineHeightMain {
       check(label.attributedText?.string == expected, "layout characters escaped into the label")
       check(abs(CGFloat(raw.height) - fit) < 1, "path height measured \(raw.height), expected \(fit)")
       check(abs(label.sizeThatFits(size).height - fit) < 1, "the displayed path wraps differently")
-      let manager = NSLayoutManager()
-      let original = NSTextStorage(string: "🌏/a/ b/人/\n/")
-      original.addLayoutManager(manager)
-      manager.delegate = label
-      for i in 0...original.length {
-        let allow = label.layoutManager(manager, shouldBreakLineByWordBeforeCharacterAt: i)
-        check(allow == (whitespace != prewrap || i != 3), "wrong path break in source offsets")
+      var breaks = [Int]()
+      let content = label.layoutText(runs) { breaks.append($0) }
+      check(breaks == (whitespace == prewrap ? [3] : []), "wrong UTF-16 insertion offsets")
+      check(content.string == (whitespace == prewrap ? layout.string : runs.string),
+        "selection and rendering disagree at a path boundary")
+
+      view.applyTypography(label, 1, text: flags)
+      breaks.removeAll()
+      let projected = label.layoutText(NSAttributedString(string: flags)) { breaks.append($0) }
+      check(projected.string == (whitespace == prewrap ? expectedFlags : flags),
+        "identifier wrapping leaked across reuse")
+      check(label.attributedText?.string == flags, "an identifier gained invisible characters")
+      let restored = NSMutableString(string: projected.string)
+      for (n, i) in breaks.enumerated().reversed() {
+        restored.deleteCharacters(in: NSRange(location: i + n, length: 1))
       }
+      check(restored as String == flags, "break offsets did not recover the source")
     }
   }
 
@@ -710,6 +723,22 @@ fn selection_tracks_characters_and_excludes_newline_and_leading() {
     fs::write(&harness, r#"
 import UIKit
 
+@MainActor protocol ProjectedTextLabel: UILabel {
+  func layoutText(_ source: NSAttributedString, insertedAt: (Int) -> Void) -> NSAttributedString
+}
+
+final class HintLabel: UILabel, ProjectedTextLabel {
+  func layoutText(_ source: NSAttributedString, insertedAt: (Int) -> Void) -> NSAttributedString {
+    let projected = NSMutableAttributedString(attributedString: source)
+    for (n, offset) in [4, 9].enumerated() {
+      insertedAt(offset)
+      projected.insert(NSAttributedString(string: "\u{200B}",
+        attributes: source.attributes(at: offset - 1, effectiveRange: nil)), at: offset + n)
+    }
+    return projected
+  }
+}
+
 final class PathLabel: UILabel, NSLayoutManagerDelegate {
   func layoutManager(
     _ layoutManager: NSLayoutManager, shouldBreakLineByWordBeforeCharacterAt i: Int
@@ -762,6 +791,21 @@ struct SelectionCheck {
       wrapped.index(CGPoint(x: lines[1].minX + 0.1, y: lines[1].midY)) == 7,
       wrapped.storage.string == path.string
     else { print("bad custom break"); exit(6) }
+    let code = NSAttributedString(string: "abc-1234-5678👩‍💻", attributes: [.font: font])
+    let hinted = HintLabel(frame: CGRect(x: 0, y: 0, width: 87, height: 72))
+    hinted.numberOfLines = 0
+    hinted.attributedText = code
+    let trace = SelectionLayout(hinted, code)
+    let number = NSRange(location: 9, length: 4)
+    let digits = trace.rectangles(number)
+    guard let box = digits.first, digits.count == 1, box.minX < 1,
+      abs(trace.caret(9).minX - box.minX) < 1,
+      trace.index(CGPoint(x: box.minX + 0.2, y: box.midY)) == 9,
+      trace.index(CGPoint(x: box.maxX - 0.2, y: box.midY)) == 13,
+      trace.direction(9) == .leftToRight,
+      trace.caret(code.length).minX > box.maxX,
+      hinted.attributedText?.string == code.string
+    else { print("bad projected selection \(digits)"); exit(7) }
     print("SELECTION_BOUNDS_PASSED")
   }
 }
@@ -790,4 +834,21 @@ struct SelectionCheck {
         .expect_err("a slash produces a premature word break")
         .to_string();
     assert!(error.contains("bad custom break"), "{error}");
+
+    for (correct, wrong) in [
+        ("forCharacterRange: mapped", "forCharacterRange: range"),
+        (
+            "return source(fraction > 0.5 ? NSMaxRange(cluster) : cluster.location)",
+            "return fraction > 0.5 ? NSMaxRange(cluster) : cluster.location",
+        ),
+    ] {
+        let shifted = layout.replace(correct, wrong);
+        assert_ne!(layout, shifted);
+        fs::write(&seeded, shifted).unwrap();
+        compile_swift(&[&seeded, &harness], &bin);
+        let error = run()
+            .expect_err("a hint displaced the selection")
+            .to_string();
+        assert!(error.contains("bad projected selection"), "{error}");
+    }
 }
