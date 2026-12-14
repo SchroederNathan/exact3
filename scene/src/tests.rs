@@ -575,7 +575,8 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("Refresh"), 55);
     assert_eq!(pos("PressFeedback"), 56);
     assert_eq!(pos("KeyframeAnim"), 57);
-    assert_eq!(pos("ColourRoles"), 58);
+    assert_eq!(pos("TextSelection"), 58);
+    assert_eq!(pos("ColourRoles"), 59);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // Verify generated Swift enums across admission + vectors catalogues keep base discriminants.
@@ -589,6 +590,7 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert!(admission_swift.contains("case `refresh` = 53\n"));
     assert!(admission_swift.contains("case `pressfeedback` = 54\n"));
     assert!(admission_swift.contains("case `keyframeanim` = 55\n"));
+    assert!(admission_swift.contains("case `textselection` = 56\n"));
 
     let vectors_admission_swift =
         include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-admission.swift"));
@@ -602,4 +604,5 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert!(vectors_admission_swift.contains("case `refresh` = 54\n"));
     assert!(vectors_admission_swift.contains("case `pressfeedback` = 55\n"));
     assert!(vectors_admission_swift.contains("case `keyframeanim` = 56\n"));
+    assert!(vectors_admission_swift.contains("case `textselection` = 57\n"));
 }
