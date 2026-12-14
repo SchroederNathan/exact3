@@ -409,6 +409,7 @@ grow = [
   [13, "Read the first text baseline when the linked scene typography reports it."],
   [854, "Generate the scene wire format and validate native keyframe data in Rust and Swift (LLP 1172.012 E1)."],
   [1, "Exercise native pointer targets in the full scene fixture used by incremental apply tests (LLP 1172.023.000 R6)."],
+  [16, "Exercise drag offers, press cues and foreground blur in the full native scene fixture and both generated Swift catalogues (LLP 1172.023.000)."],
 ]
 
 [[piece]]
@@ -1241,6 +1242,7 @@ grow = [
   [125, "Select the scroll policy for layout pans and test bounded incremental input and release ownership (LLP 1215.003 D1)."],
   [129, "Keep independent timing gates on mounted rows and verify the drag and release values (LLP 1172.012 E1, E4)."],
   [207, "Bind controller regions to the reading box and check placement, scroll credit and withdrawal (LLP 1263.000 D2)."],
+  [75, "Publish a route\u2019s own heading weight and subtitle node and test updates in place (LLP 1172.007 E7)."],
   [47, "Select UIKit layout transitions and carry independent frame timing and cubic curves (LLP 1215.003)."],
   [60, "Anchor a visible row across vertical padding changes, lay out opposing insets and report native display mode."],
   [52, "Carry the declared rotation axis and angle to the UIKit presenter and gesture row (LLP 1172.012)."],
