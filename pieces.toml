@@ -914,6 +914,7 @@ grow = [
   [40, "Keep the front scroll content at zero so UIKit draws the native edge, and preserve sibling order (LLP 1172.002 E7)."],
   [108, "Select and install bounded app preferences for UIKit plans with persisted root state (LLP 1172.009 E3 E4)."],
   [102, "Link native playback controls only for UIKit video plans that can show them and preserve the paused playhead when moving between outputs (LLP 1042)."],
+  [39, "Select the display grid for UIKit plans with border widths (LLP 1115.000)."],
 ]
 
 [[piece]]
@@ -1339,6 +1340,7 @@ grow = [
   [58, "Keep the current native view size in layout with mount and generation checks (LLP 1024 and 1172.023.000 R14)."],
   [50, "Restore declared root settings before dependent initializers and save changes after commit (LLP 1172.009 E3 E4)."],
   [6, "Admit UIKit video controls and carry the request with the rest of the playback flags (LLP 1042)."],
+  [13, "Carry the selected grid into sibling windows and link typed hairlines (LLP 1115.000)."],
 ]
 
 [[piece]]
@@ -2321,6 +2323,7 @@ grow = [
   [3, "Supply initial viewport preferences independently of layout geometry (LLP 1245.000 S1)."],
   [36, "Resolve the two text box properties in one spare typography byte (LLP 1186.000)."],
   [12, "Resolve UIKit line pitch at the body size only for named styles (LLP 1115 D3)."],
+  [54, "Preserve hairlines and compute border widths in physical pixels for opted-in hosts (LLP 1115.000)."],
 ]
 
 [[piece]]

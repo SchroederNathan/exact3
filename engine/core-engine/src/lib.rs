@@ -518,6 +518,11 @@ where
         self.admitted.set_root_settings(store);
     }
 
+    /// Set the display grid before opening this session. Sibling scenes inherit it.
+    pub fn set_border_grid(&mut self, grid: exact_core::style_ir::BorderGrid) {
+        self.host.border_grid = Some(grid);
+    }
+
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1).
     pub fn set_native_button_sizing(&mut self, enabled: bool) {
         self.host.native_button_sizing = enabled;

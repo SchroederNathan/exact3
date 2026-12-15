@@ -16,6 +16,8 @@ pub struct Registry {
     pub list_seek: bool,
     pub router: bool,
     pub transport: bool,
+    #[cfg(not(target_os = "android"))]
+    pub border_grid: Option<exact_core::style_ir::BorderGrid>,
     #[cfg(all(target_vendor = "apple", not(exact_core_no_std)))]
     pub settings: Option<fn(&mut crate::CoreEngine)>,
     /// Opt-in row-pair matcher callback populated only by list registration (`LLP 1251.000`, P9).
@@ -60,6 +62,9 @@ impl Registry {
     /// row pairing themselves and still need the app's settings.
     #[cfg(not(target_os = "android"))]
     pub fn configure<const PAIR: bool>(&self, engine: &mut crate::CoreEngine) {
+        if let Some(grid) = self.border_grid {
+            engine.set_border_grid(grid);
+        }
         if PAIR {
             engine.set_row_pairs(self.row_pairs);
         }
@@ -148,6 +153,14 @@ impl Registry {
         }
         Ok(())
     }
+}
+
+/// # Safety
+/// The caller owns the ordinary registry exclusively until session creation.
+#[cfg(not(any(exact_core_product, target_os = "android")))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_links_border_grid(raw: *mut c_void, scale: f32) {
+    (*raw.cast::<FixedRegistry>()).border_grid = exact_core::style_ir::BorderGrid::new(scale);
 }
 
 /// # Safety
