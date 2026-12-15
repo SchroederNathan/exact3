@@ -920,10 +920,12 @@ fn selection_tracks_characters_and_excludes_newline_and_leading() {
 import UIKit
 
 @MainActor protocol ProjectedTextLabel: UILabel {
+  var textContentBounds: CGRect { get }
   func layoutText(_ source: NSAttributedString, insertedAt: (Int) -> Void) -> NSAttributedString
 }
 
 final class HintLabel: UILabel, ProjectedTextLabel {
+  var textContentBounds: CGRect { bounds.insetBy(dx: 6, dy: 3) }
   func layoutText(_ source: NSAttributedString, insertedAt: (Int) -> Void) -> NSAttributedString {
     let projected = NSMutableAttributedString(attributedString: source)
     for (n, offset) in [4, 9].enumerated() {
@@ -988,13 +990,13 @@ struct SelectionCheck {
       wrapped.storage.string == path.string
     else { print("bad custom break"); exit(6) }
     let code = NSAttributedString(string: "abc-1234-5678👩‍💻", attributes: [.font: font])
-    let hinted = HintLabel(frame: CGRect(x: 0, y: 0, width: 87, height: 72))
+    let hinted = HintLabel(frame: CGRect(x: 0, y: 0, width: 99, height: 78))
     hinted.numberOfLines = 0
     hinted.attributedText = code
     let trace = SelectionLayout(hinted, code)
     let number = NSRange(location: 9, length: 4)
     let digits = trace.rectangles(number)
-    guard let box = digits.first, digits.count == 1, box.minX < 1,
+    guard let box = digits.first, digits.count == 1, abs(box.minX - 6) < 1,
       abs(trace.caret(9).minX - box.minX) < 1,
       trace.index(CGPoint(x: box.minX + 0.2, y: box.midY)) == 9,
       trace.index(CGPoint(x: box.maxX - 0.2, y: box.midY)) == 13,

@@ -4,6 +4,7 @@ import UIKit
 // A label may lay out a copy with extra break hints. Each insertion is one
 // UTF-16 unit at the reported boundary in the original string.
 @MainActor protocol ProjectedTextLabel: UILabel {
+  var textContentBounds: CGRect { get }
   func layoutText(_ source: NSAttributedString, insertedAt: (Int) -> Void) -> NSAttributedString
 }
 
@@ -125,6 +126,13 @@ class TypographyLabel: UILabel, TypographyApplied, ProjectedTextLabel {
       }
     }
   #endif
+  var textContentBounds: CGRect {
+    #if NATIVE_HINTS
+      bounds.inset(by: contentInsets)
+    #else
+      bounds
+    #endif
+  }
   fileprivate var wrapHints = false {
     didSet { if wrapHints != oldValue { setNeedsDisplay() } }
   }

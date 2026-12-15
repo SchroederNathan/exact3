@@ -14,10 +14,12 @@ final class SelectionLayout {
 
   init(_ label: UILabel, _ source: NSAttributedString) {
     original = source.string as NSString
+    var bounds = label.bounds
     var text = source
     var breaks = [Int]()
     #if TYPOGRAPHY
       if let styled = label as? ProjectedTextLabel {
+        bounds = styled.textContentBounds
         text = styled.layoutText(source) { breaks.append($0) }
       }
     #endif
@@ -26,15 +28,15 @@ final class SelectionLayout {
     // A different line count also changes UILabel's vertical centering.
     var display = label
     if !breaks.isEmpty {
-      display = UILabel(frame: label.bounds)
+      display = UILabel(frame: bounds)
       display.numberOfLines = label.numberOfLines
       display.attributedText = text
     }
     let area = display.textRect(
-      forBounds: label.bounds, limitedToNumberOfLines: label.numberOfLines)
-    offset = CGPoint(x: 0, y: area.minY)
+      forBounds: bounds, limitedToNumberOfLines: label.numberOfLines)
+    offset = CGPoint(x: bounds.minX, y: area.minY)
     container = NSTextContainer(
-      size: CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+      size: CGSize(width: max(0, bounds.width), height: .greatestFiniteMagnitude))
     layout.delegate = label as? NSLayoutManagerDelegate
     container.lineFragmentPadding = 0
     container.maximumNumberOfLines = label.numberOfLines
