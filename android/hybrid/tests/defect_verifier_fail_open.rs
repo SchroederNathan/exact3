@@ -1,10 +1,5 @@
-//! Seeded defect witness for `verifier-fail-open-and-dishonest-receipts-android` (`LLP 1207` D7):
-//! builds a real Android hybrid ARM64 release APK via `android/hybrid/build.sh`, runs the shipping
-//! `exact-android-tool verify-hybrid` verifier against both honest and deficient APKs (tampered
-//! signature bytes, smuggled local-dev `assets/exact-origin.txt`, and missing `--app-dir`), proves
-//! the honest APK installs and renders live on an attached Android emulator while the tampered APK
-//! is rejected by Android PackageManager, and catches a seeded fail-open verifier that emits a
-//! dishonest success receipt for the tampered APK.
+//! LLP 1207 D7. A verifier success receipt for a modified APK qualifies only
+//! when Android PackageManager independently reports a content digest mismatch.
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -418,6 +413,38 @@ fn verify_live_launch_on_emulator(serial: &str, apk: &Path) {
     panic!("timed out waiting for Verify Probe | ok on {serial}; last xml={last_xml:?}");
 }
 
+fn digest_refusal(installed: bool, output: &str) -> Option<&str> {
+    let (_, message) = output.split_once("Failure [")?;
+    let refusal = message.trim_end().strip_suffix(']')?;
+    (!installed
+        && !refusal.contains(['\r', '\n', '[', ']'])
+        && refusal.starts_with("INSTALL_PARSE_FAILED_NO_CERTIFICATES: ")
+        && refusal.ends_with(": SHA-256 digest of contents did not verify"))
+    .then_some(refusal)
+}
+
+#[test]
+fn only_package_manager_digest_refusals_qualify() {
+    let refusal = "INSTALL_PARSE_FAILED_NO_CERTIFICATES: Failed to collect certificates from /data/app/vmdl123.tmp/base.apk using APK Signature Scheme v3: SHA-256 digest of contents did not verify";
+    let failure = format!(
+        "Performing Streamed Install\nadb: failed to install probe.apk: Failure [{refusal}]\n\n"
+    );
+    assert_eq!(digest_refusal(false, &failure), Some(refusal));
+    assert_eq!(digest_refusal(true, &failure), None);
+
+    for output in [
+        "adb: failed to install probe.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]",
+        "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: SHA-256 digest of contents did not verify]",
+        "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No certificates found]",
+        "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No certificates found]\nFailure [INSTALL_FAILED_INVALID_APK: SHA-256 digest of contents did not verify]",
+        "Failed to verify the device connection",
+        "error reading digest file",
+        "",
+    ] {
+        assert_eq!(digest_refusal(false, output), None, "{output}");
+    }
+}
+
 #[test]
 #[ignore = "requires an attached Android emulator and Android SDK"]
 fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
@@ -426,7 +453,6 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
     let real_sdk = resolve_android_sdk();
     let stage = TempStage::new("exact-android-verifier-defect");
 
-    // 1. Build a real signed ARM64 release APK (which also builds `exact-android-tool`).
     let (app_dir, honest_apk) = build_honest_apk(&root, stage.path());
     let tool_bin = root.join("target/host-dev/exact-android-tool");
     assert!(
@@ -435,7 +461,6 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         tool_bin.display()
     );
 
-    // 2. Honest release APK passes `verify-hybrid` with a complete receipt AND renders on Android.
     let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &honest_apk, &app_dir, None);
     assert!(
         ok && stdout.contains("HybridSizes {") && stdout.contains("android_library:"),
@@ -443,7 +468,6 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
     );
     verify_live_launch_on_emulator(&serial, &honest_apk);
 
-    // 3. Missing `--app-dir` fails closed (never silently defaults to plain org.exact.app).
     let missing_dir = stage.path().join("missing-app-dir");
     let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &honest_apk, &missing_dir, None);
     assert!(
@@ -451,7 +475,6 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         "missing --app-dir must fail closed: ok={ok} stdout={stdout:?} stderr={stderr:?}"
     );
 
-    // 4. Signed APK carrying local-dev `assets/exact-origin.txt` fails closed in release verify.
     let origin_leak_apk = write_origin_leak_apk(&root, &real_sdk, stage.path(), &honest_apk);
     let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &origin_leak_apk, &app_dir, None);
     assert!(
@@ -459,8 +482,6 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         "origin-leak APK must fail closed without --allow-cleartext: ok={ok} stdout={stdout:?} stderr={stderr:?}"
     );
 
-    // 5. Tampered APK (1 byte flipped in assets/app.plan, ZIP CRC-32 updated, Sig Block intact)
-    //    is refused by both unseeded `verify-hybrid` and Android PackageManager.
     let tampered_apk = stage.path().join("tampered-plan.apk");
     write_tampered_plan_apk(&honest_apk, &tampered_apk);
     let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &tampered_apk, &app_dir, None);
@@ -469,9 +490,6 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         "unseeded verifier must refuse tampered APK: ok={ok} stdout={stdout:?} stderr={stderr:?}"
     );
 
-    // 6. Seeded fail-open verifier: shadow SDK with fail-open `apksigner` causes the verifier to
-    //    emit a dishonest exit-0 `HybridSizes` receipt for the tampered APK; cross-checking against
-    //    real `adb install` on the Android emulator exposes and refuses the dishonest receipt.
     let shadow_sdk = create_fail_open_sdk(&real_sdk, stage.path());
     let (seeded_ok, seeded_out, seeded_err) =
         run_verify_hybrid(&tool_bin, &tampered_apk, &app_dir, Some(&shadow_sdk));
@@ -482,20 +500,21 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
 
     let (install_ok, install_out, install_err) =
         adb(&serial, &["install", "-r", tampered_apk.to_str().unwrap()]);
-    assert!(
-        !install_ok,
-        "Android PackageManager unexpectedly installed tampered APK: stdout={install_out:?} stderr={install_err:?}"
-    );
-    let combined = format!("{install_out} {install_err}");
-    assert!(
-        combined.contains("INSTALL_PARSE_FAILED_NO_CERTIFICATES")
-            || combined.contains("Failed to verify")
-            || combined.contains("digest")
-            || combined.contains("INSTALL_FAILED"),
-        "unexpected adb install failure for tampered APK: {combined:?}"
-    );
-
+    let combined = format!("{install_out}\n{install_err}");
+    let refusal = digest_refusal(install_ok, &combined).unwrap_or_else(|| {
+        panic!("expected a PackageManager digest refusal, installed={install_ok}: {combined:?}")
+    });
+    let property = |key: &str| {
+        let (ok, out, err) = adb(&serial, &["shell", "getprop", key]);
+        let value = out.trim();
+        assert!(ok && !value.is_empty(), "getprop {key} failed: {err:?}");
+        value.to_owned()
+    };
+    let api: u32 = property("ro.build.version.sdk")
+        .parse()
+        .expect("Android API level");
+    let abi = property("ro.product.cpu.abi");
     eprintln!(
-        "seed refused: android-verifier-fail-open :: fail-open verifier emitted success receipt for tampered APK rejected by Android PackageManager"
+        "seed refused: android-verifier-fail-open :: verifier accepted a modified APK rejected by PackageManager on Android API {api} ({abi}): {refusal}"
     );
 }
