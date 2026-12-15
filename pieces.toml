@@ -1335,6 +1335,7 @@ grow = [
   [45, "Admit literal UIKit selection owners and send their boundaries with the native scene."],
   [16, "Publish text box edges and trim through native paragraphs (LLP 1186.000)."],
   [58, "Keep the current native view size in layout with mount and generation checks (LLP 1024 and 1172.023.000 R14)."],
+  [50, "Restore declared root settings before dependent initializers and save changes after commit (LLP 1172.009 E3 E4)."],
 ]
 
 [[piece]]
