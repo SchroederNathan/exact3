@@ -65,7 +65,9 @@ mod sites;
 mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
-pub use sites::{ancestor_nodes, bound_overflow, bound_overflows, button_box, needs_clips, Site};
+pub use sites::{
+    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, needs_clips, Site,
+};
 pub mod visibility;
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
@@ -77,7 +79,6 @@ pub use state::{
 pub use vocab::Column as StyleColumn;
 
 /// A single observation of a mounted list, shared by direct and worker presentation.
-#[cfg(exact_host_appkit)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ListPlacement {
     pub count: usize,
@@ -277,7 +278,7 @@ impl Links {
                     (SELECT & self.property_mask & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
                             || ((appkit || uikit) && key == "command.scrollIntoView")
-                            || (uikit && key == "command.scrollBy")
+                            || (uikit && matches!(key, "command.scrollBy" | "command.openURL"))
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
