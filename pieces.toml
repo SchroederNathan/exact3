@@ -916,6 +916,7 @@ grow = [
   [102, "Link native playback controls only for UIKit video plans that can show them and preserve the paused playhead when moving between outputs (LLP 1042)."],
   [39, "Select the display grid for UIKit plans with border widths (LLP 1115.000)."],
   [10, "Include UIKit text content insets in projected selection bounds (LLP 1172.004 E8)."],
+  [16, "Keep UIKit paragraph ink at the content start in tall text boxes (LLP 1172.004 E8)."],
 ]
 
 [[piece]]
