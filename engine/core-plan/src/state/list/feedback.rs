@@ -35,24 +35,55 @@ fn row_width(port: &exact_core::layout_seam::ScrollPort) -> f64 {
     (f64::from(port.width) - f64::from(port.padding[1]) - f64::from(port.padding[3])).max(0.0)
 }
 
-fn window(state: Option<&State>, id: SlotId) -> Option<(&List, &Instances<Value>)> {
-    let region = state?.region.as_ref()?;
-    if let Some(windows) = region.windows() {
-        let window = windows.get(id)?;
-        return Some((&window.list, &window.live));
+#[derive(Clone, Copy)]
+pub(crate) enum WindowReader<'a> {
+    Single(SlotId, &'a List, &'a Instances<Value>),
+    Forest(&'a Windows),
+}
+
+impl<'a> WindowReader<'a> {
+    fn new(state: Option<&'a State>) -> Option<Self> {
+        let region = state?.region.as_ref()?;
+        if let Some(windows) = region.windows() {
+            return Some(Self::Forest(windows));
+        }
+        Some(Self::Single(
+            region.position.parent,
+            region.rows.as_ref()?.1.downcast_ref()?,
+            &region.live,
+        ))
     }
-    if region.position.parent != id {
-        return None;
+
+    fn get(self, id: SlotId) -> Option<(&'a List, &'a Instances<Value>)> {
+        match self {
+            Self::Single(parent, list, live) => (parent == id).then_some((list, live)),
+            Self::Forest(windows) => windows.get(id).map(|w| (&w.list, &w.live)),
+        }
     }
-    Some((region.rows.as_ref()?.1.downcast_ref()?, &region.live))
+
+    pub(crate) fn total_count(self, id: SlotId) -> Option<u32> {
+        self.get(id)
+            .map(|(list, _)| u32::try_from(list.len()).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) fn generation(self, core: &CoreSession, id: SlotId) -> Option<u32> {
+        match self {
+            Self::Single(_, list, _) => list.mounts.live.get(&id).copied(),
+            Self::Forest(windows) => windows.generation(core, id),
+        }
+    }
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
-    pub(super) fn list(&self, id: SlotId) -> Option<&List> {
+    pub(in crate::state) fn window_reader(&self) -> Option<WindowReader<'_>> {
         if const { SELECT & crate::WINDOWS == 0 } {
             return None;
         }
-        window(self.state.as_ref(), id).map(|(list, _)| list)
+        WindowReader::new(self.state.as_ref())
+    }
+
+    pub(super) fn list(&self, id: SlotId) -> Option<&List> {
+        self.window_reader()?.get(id).map(|(list, _)| list)
     }
 
     /// Returns whether `ident` (e.g. `"s:card-1"`) exists in the list's full logical index.
@@ -87,23 +118,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Mounted virtualized list container slots (`LLP 1251.000`).
     /// Returns empty with zero code linked when `WINDOWS == 0`.
     pub fn virtualized_list_slots(&self) -> Vec<SlotId> {
-        if const { SELECT & crate::WINDOWS == 0 } {
-            return Vec::new();
+        match self.window_reader() {
+            Some(WindowReader::Single(parent, ..)) => alloc::vec![parent],
+            Some(WindowReader::Forest(windows)) => windows.mounted_slots(),
+            None => Vec::new(),
         }
-        let Some(region) = self.state.as_ref().and_then(|s| s.region.as_ref()) else {
-            return Vec::new();
-        };
-        if let Some(windows) = region.windows() {
-            return windows.mounted_slots();
-        }
-        if region
-            .rows
-            .as_ref()
-            .is_some_and(|(_, held)| held.downcast_ref::<List>().is_some())
-        {
-            return alloc::vec![region.position.parent];
-        }
-        Vec::new()
     }
 
     /// Returns the total logical row count of a virtualized list (`LLP 1215.004`).
@@ -175,7 +194,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             None => None,
         };
         let resolved = {
-            let Some(region) = self.state.as_ref().and_then(|s| s.region.as_ref()) else {
+            let Some(windows) = self.window_reader() else {
                 return Ok(None);
             };
             let reader = self.core.reader();
@@ -193,7 +212,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 if !matches_id(slot) {
                     return None;
                 }
-                let (list, _) = window(self.state.as_ref(), slot)?;
+                let (list, _) = windows.get(slot)?;
                 if let Some(key) = &owner {
                     let enclosing = exact_core_regions::template::occurrences(&list.site.node)
                         .filter(|s| {
@@ -223,10 +242,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 };
                 Some((slot, pos, target.clamp(0.0, max_offset)))
             };
-            if let Some(windows) = region.windows() {
-                windows.slots().find_map(resolve_slot)
-            } else {
-                resolve_slot(region.position.parent)
+            match windows {
+                WindowReader::Single(parent, ..) => resolve_slot(parent),
+                WindowReader::Forest(windows) => windows.slots().find_map(resolve_slot),
             }
         };
         let Some((slot, pos, target_offset)) = resolved else {
@@ -491,8 +509,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         report: bool,
     ) -> Result<WindowFeedback, ActionError> {
         let fault = |f| ActionError::Core(CoreVerdict::Refused(exact_core::RefusalCause::Fault(f)));
-        let (old, live) =
-            window(self.state.as_ref(), id).ok_or_else(|| fault(CoreFault::StaleSlot))?;
+        let (old, live) = WindowReader::new(self.state.as_ref())
+            .and_then(|w| w.get(id))
+            .ok_or_else(|| fault(CoreFault::StaleSlot))?;
         let handles_start = self.handler(id, EventKind::Reachstart).is_some();
         let handles_end = self.handler(id, EventKind::Reachend).is_some();
         let port = self
@@ -609,11 +628,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                 }
             }
-            next.offset = if !SizeIndex::follows_end(&anchor) && offset <= previous_leading {
-                (offset.max(0.0) - leading).min(index.max_offset(height))
+            if !SizeIndex::follows_end(&anchor) && offset <= previous_leading {
+                next.offset = (offset.max(0.0) - leading).min(index.max_offset(height));
             } else {
-                index.restore_anchor(&anchor, height, Some)?
-            };
+                next.apply_anchor(index.restore_anchor(&anchor, height, Some)?);
+            }
             if report {
                 next.observed_offset = (next.offset + leading).max(0.);
             }
@@ -880,14 +899,30 @@ impl List {
         let fast = step.abs() > height;
         let shortfall = 2. * step.abs() - height * self.lead_mult[forward];
         let dense = self.options.estimate <= height * APPKIT_OPENING_RESERVE;
-        if (fast || (dense && shortfall >= self.options.estimate))
-            && old.lead_mult.iter().any(|&lead| lead >= 1.5)
-        {
+        let previous = old.lead_mult[forward];
+        let burst = (3. * step.abs() / height).min(3.2);
+        let grow = fast || (dense && shortfall >= self.options.estimate);
+        if (grow && old.lead_mult.iter().any(|&lead| lead >= 1.5)) || (dense && previous > 1.5) {
             // Several clip movements can arrive before the next worker reply.
             // Leave the last viewport to the usual edge refill so reaching the
             // end of the quiet interval still records the approach.
             let remaining = if step > 0. { total - end } else { self.offset } / height;
-            let lead = (3. * step.abs() / height).min(3.2);
+            // A quiet turn can hide part of a step. Keep the previous
+            // reserve ahead, limited to three steps at the current speed.
+            let mut lead = if grow { burst } else { previous.min(burst) };
+            // A fast step already replaces one step of rows. Split any
+            // growth over two refills while covering the next two steps.
+            let two_steps = 2. * step.abs() / height;
+            // A return can already cover two steps and still be short of
+            // halfway from the usual 1.5 viewports to the full lead.
+            let halfway = (1.5 + lead) / 2.;
+            if dense
+                && old.lead_mult[1 - forward] <= 1.
+                && previous < two_steps.max(halfway)
+                && remaining >= 1. + lead
+            {
+                lead = lead.min(two_steps.max((previous + lead) / 2.));
+            }
             let ahead = self.lead_mult[forward].max(lead.min(remaining - 1.));
             self.lead_mult[forward] = ahead;
             let clipped = lead - ahead.min(remaining);
@@ -908,19 +943,27 @@ impl List {
                 return;
             }
         }
+        // A slowing approach can reach the edge before the next report.
+        // Spend the clipped part of three steps on rows already loaded.
+        let travel = if dense && previous >= 1.5 {
+            3. * step
+        } else {
+            0.
+        };
         let [above, below] = self.lead_mult.map(|lead| lead * height);
         let top = self.offset - above;
         let bottom = end + below;
         // Keep mounted rows within the clipped part of the forward buffer.
         if top < 0. && bottom < total {
             if let Some(last) = self.mounted.iter().rev().find_map(row) {
-                let keep = (index.prefix(last + 1).unwrap() - bottom).clamp(0., height.min(-top));
+                let keep = (index.prefix(last + 1).unwrap() - bottom)
+                    .clamp(0., height.min(above.max(-travel) - self.offset));
                 self.lead_mult[1] = (below + keep) / height;
             }
         } else if bottom > total && top > 0. {
             if let Some(first) = self.mounted.iter().find_map(row) {
-                let keep =
-                    (top - index.prefix(first).unwrap()).clamp(0., height.min(bottom - total));
+                let keep = (top - index.prefix(first).unwrap())
+                    .clamp(0., height.min(below.max(travel) + end - total));
                 self.lead_mult[0] = (above + keep) / height;
             }
         } else if top >= 0. && bottom <= total {

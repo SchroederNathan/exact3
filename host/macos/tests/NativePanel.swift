@@ -11,6 +11,7 @@ final class PanelModule: ExactModule {
   var refused = false
   var deferred = false
   var auxiliary = false
+  var scaled = false
 
   override class var views: [String: ExactNativeFactory] {
     [
@@ -32,6 +33,7 @@ final class PanelModule: ExactModule {
     }
     precondition(updated, "expected updated props")
     precondition(deferred, "expected the ordinary panel after first frame")
+    precondition(scaled, "expected a fixed panel under a mounted parent")
     precondition(removed, "expected temporary view retirement")
     precondition(scrolled, "expected to scroll beyond the first row")
     precondition(live.isEmpty, "expected all instances to be released")
@@ -46,8 +48,17 @@ final class PanelModule: ExactModule {
   }
 }
 
+final class PanelSurface: NSView {
+  private(set) var firstSize: CGSize?
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil && firstSize == nil { firstSize = bounds.size }
+  }
+}
+
 final class Panel: ExactNativeInstance {
-  let box = NSView()
+  let box = PanelSurface()
   let owner: PanelModule
   let phase: String
   override var view: ExactNativeView { box }
@@ -107,12 +118,11 @@ final class Panel: ExactNativeInstance {
     var parent = box.superview
     while let view = parent, !(view is SessionView) { parent = view.superview }
     let session = parent as! SessionView
-    let host = NativeViewHost.attached(to: session)!
+    precondition(AppModuleHost.attached(to: session) != nil)
     let container = SceneNativeViewContainer(frame: .zero)
     func bind(_ id: UInt32) throws {
       try container.configure(
-        nodeId: id, tagName: "sample-panel", propsJson: #"{"phase":"reuse"}"#, host: host,
-        sessionView: session)
+        nodeId: id, payload: "sample-panel\0" + #"{"phase":"reuse"}"#, sessionView: session)
     }
     try bind(1)
     let old = container.instance!
@@ -125,6 +135,22 @@ final class Panel: ExactNativeInstance {
 
   override func destroy() {
     precondition(owner.live.remove(ObjectIdentifier(self)) != nil)
+    let fixed: CGSize
+    switch phase {
+    case "scaled":
+      fixed = CGSize(width: 120, height: 60)
+      owner.scaled = true
+    case "temporary": fixed = CGSize(width: 100, height: 50)
+    case "auxiliary": fixed = CGSize(width: 80, height: 60)
+    case "later": fixed = CGSize(width: 24, height: 24)
+    case "row-0", "row-28": fixed = CGSize(width: 32, height: 32)
+    default: fixed = .zero
+    }
+    if fixed != .zero {
+      precondition(
+        box.firstSize == fixed,
+        "\(phase) first mounted at \(String(describing: box.firstSize)), expected \(fixed)")
+    }
     if phase == "temporary" {
       let container = box.superview!
       let mask = container.layer?.mask as? CAShapeLayer

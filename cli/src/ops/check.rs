@@ -240,8 +240,10 @@ pub fn run(request: &Request) -> Outcome {
         target_findings = exact_static_web::check_session(&path, &mut session);
     }
     for mut diagnostic in target_findings {
-        error_count += 1;
-        overall_ok = false;
+        if diagnostic.severity == exact_diag::Severity::Error {
+            error_count += 1;
+            overall_ok = false;
+        }
         if let Some(range) = &mut diagnostic.range {
             if !range.file.starts_with("exact:") {
                 let file = path.parent().unwrap_or(&request.cwd).join(&range.file);
@@ -360,11 +362,7 @@ pub fn run(request: &Request) -> Outcome {
                 exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
             {
                 for r in refusals {
-                    let sites = r
-                        .nodes
-                        .into_iter()
-                        .map(exact_core_plan::AdmissionSite::Node)
-                        .collect();
+                    let sites = r.sites();
                     refuse(r.message, r.key, r.guidance, sites);
                 }
             }
