@@ -40,12 +40,8 @@ fn adb(serial: &str, args: &[&str]) -> (bool, String, String) {
 }
 
 fn pick_available_device() -> String {
-    if let Ok(serial) = std::env::var("EXACT_ANDROID_SERIAL") {
-        let trimmed = serial.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
-    }
+    let requested = std::env::var("EXACT_ANDROID_SERIAL").unwrap_or_default();
+    let requested = requested.trim();
     let out = Command::new("adb")
         .arg("devices")
         .output()
@@ -56,28 +52,24 @@ fn pick_available_device() -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut online: Vec<String> = Vec::new();
     for line in stdout.lines().skip(1) {
         let mut parts = line.split_whitespace();
-        if let (Some(serial), Some("device")) = (parts.next(), parts.next()) {
-            online.push(serial.to_owned());
+        let (Some(serial), Some("device")) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if !serial.starts_with("emulator-") || (!requested.is_empty() && serial != requested) {
+            continue;
         }
-    }
-    if online.is_empty() {
-        eprintln!(
-            "Android emulator unavailable (exit 77): no online device in `adb devices`:\n{stdout}"
-        );
-        std::process::exit(77);
-    }
-    for serial in &online {
+        let (ok, emulated, _) = adb(serial, &["shell", "getprop", "ro.kernel.qemu"]);
+        if !ok || emulated.trim() != "1" {
+            continue;
+        }
         let (ok, dump, _) = adb(serial, &["shell", "dumpsys", "accessibility"]);
         if ok && !dump.contains("Ui Automation[") {
-            return serial.clone();
+            return serial.to_owned();
         }
     }
-    eprintln!(
-        "Android emulator unavailable (exit 77): every online device ({online:?}) holds a foreign UiAutomation connection"
-    );
+    eprintln!("Android emulator unavailable (exit 77): no matching idle emulator");
     std::process::exit(77);
 }
 
@@ -398,7 +390,6 @@ fn verify_live_launch_on_emulator(serial: &str, apk: &Path) {
     );
 
     let deadline = Instant::now() + Duration::from_secs(20);
-    let mut last_xml = String::new();
     while Instant::now() < deadline {
         let (dump_ok, _, _) = adb(serial, &["shell", "uiautomator", "dump", DUMP_PATH]);
         if dump_ok {
@@ -406,11 +397,10 @@ fn verify_live_launch_on_emulator(serial: &str, apk: &Path) {
             if cat_ok && xml.contains("Verify Probe | ok") {
                 return;
             }
-            last_xml = xml;
         }
         thread::sleep(Duration::from_millis(250));
     }
-    panic!("timed out waiting for Verify Probe | ok on {serial}; last xml={last_xml:?}");
+    panic!("timed out waiting for Verify Probe | ok on {serial}");
 }
 
 fn digest_refusal(installed: bool, output: &str) -> Option<&str> {
