@@ -30,10 +30,12 @@ macro_rules! admission {
             // A property with no row of its own is carried as a column of the schema's
             // kind for it: its ordinal and kind, in ordinal order.
             let mut carried = std::collections::BTreeMap::new();
+            let no_std = env::var_os("CARGO_CFG_EXACT_CORE_NO_STD").is_some();
             for prop in PropId::ALL {
                 if prop == PropId::ImageSource && !image_nodes {continue;}
                 let rule = match prop {
                     $(PropId::$prop => stringify!($rule),)*
+                    PropId::NavigationDetent | PropId::NavigationGrabber if no_std => continue,
                     p if [$(PropId::$no),*].contains(&p) => continue,
                     p if native && [$(PropId::$shown),*].contains(&p) => continue,
                     $($(PropId::$scene_reader if native && !metadata => continue,)*)*
@@ -75,6 +77,8 @@ macro_rules! admission {
             if metadata || !native { $(writeln!(out, "(\"node.{}\", Node(LayoutKind::{})),", NodeType::$node.name(), stringify!($kind)).unwrap();)* }
             if field_events { $(writeln!(out,"({:?}, Metadata),",$field).unwrap();)* }
             out.push_str("];\n");
+            writeln!(out, "pub(crate) const VISIBILITY_ID: u16 = {};\npub(crate) const VISIBILITY_KEY: &str = \"style.{}\";",
+                HIDDEN_TEXT_STYLE as u16, HIDDEN_TEXT_STYLE.name()).unwrap();
             out.push_str("#[cfg(exact_native)] pub(crate) fn native_reader(prop: u16) -> u8 { match prop {\n");
             if native {
                 $($(writeln!(out, "{} => {},", PropId::$reader as u16, $bit).unwrap();)*)*
@@ -174,7 +178,8 @@ fn main() {
     }
     out.push_str("];\n");
     // The scene's accessibility states a property authors: the property's ordinal, the
-    // state's bit, and the word a string property holds for it (a boolean holds true).
+    // state's bit, and the word a string property holds for it (a boolean property holds
+    // the state when it is true and the word is empty, or when it is false and the word is "false").
     out.push_str("pub const STATES: &[(u16, u32, &str)] = &[\n");
     for (bit, state) in rows(&table["states"]).enumerate() {
         let Some(prop) = state["prop"].as_str() else {
@@ -219,14 +224,20 @@ fn main() {
         tables.len() + 3
     )
     .unwrap();
+    let mut page_tables = Vec::new();
     for row in tables {
-        let key = row["name"].as_str().unwrap();
-        writeln!(out, "(\"table.{key}\", p.{key}.len()),").unwrap();
+        let name = row["name"].as_str().unwrap();
+        let key = format!("table.{name}");
+        writeln!(out, "({key:?}, p.{name}.len()),").unwrap();
+        if row["paginated_extension"] == true {
+            page_tables.push(key);
+        }
     }
     for key in ["strings", "code", "data"] {
         writeln!(out, "(\"pool.{key}\", p.{key}.len()),").unwrap();
     }
     out.push_str("] }\n");
+    writeln!(out, "pub const PAGE_TABLES: &[&str] = &{page_tables:?};").unwrap();
     out.push_str("pub fn header(p: &Plan, visit: &mut dyn FnMut(&str)) {\n");
     for field in rows(&format["header"]) {
         let key = field["name"].as_str().unwrap();
@@ -238,6 +249,7 @@ fn main() {
         writeln!(out, "if {active} {{visit(\"header.{key}\");}}").unwrap();
     }
     out.push_str("}\n");
+    let mut module_features = String::new();
     out.push_str("pub fn features(p: &Plan, visit: &mut dyn FnMut(&str, &str)) {\n");
     for row in rows(&format["tables"]) {
         let table = row["name"].as_str().unwrap();
@@ -276,11 +288,14 @@ fn main() {
                 writeln!(body, "if {condition} {{visit({label:?}, \"\");}}").unwrap();
             }
         }
-        if !body.is_empty() {
+        if table == "modules" {
+            module_features = body;
+        } else if !body.is_empty() {
             writeln!(out, "for r in p.{table}.iter() {{ {body} }}").unwrap();
         }
     }
     out.push_str("}\n");
+    writeln!(out, "pub fn module_features(p: &Plan, r: &exact_plan::ModulesRow, visit: &mut dyn FnMut(&str, &str)) {{ {module_features} }}").unwrap();
     fs::write(output.join("catalog.rs"), out).unwrap();
 }
 

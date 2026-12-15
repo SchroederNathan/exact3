@@ -1,53 +1,160 @@
 import AppKit
 import Foundation
 
-/// Route-stack & tab-entry presentation for macOS (`ExactSceneEntry` stacks, `outlet` visibility,
-/// and Back / `⌘[` navigation; `LLP 1252` Slice 1c).
-extension SessionView {
-  func activeEntryNodes(in snapshot: Snapshot) -> Set<UInt32>? {
+/// Entries are keyed by visit. A route needs a view even when its root has no
+/// paint, so AppKit can hide every descendant while retaining local state.
+final class AppRouteRoots {
+  private var nodes = Set<UInt32>()
+  private struct ReturnFocus {
+    let page: UInt32
+    let generation: UInt32
+    let target: UInt32
+    let targetGeneration: UInt32
+  }
+  private var coveredFocus: [UInt32: ReturnFocus] = [:]
+  private var returning: ReturnFocus?
+
+  @MainActor func restoreFocus(_ host: SessionView) {
+    guard let focus = returning, !host.retired, !host.routeSheets.transitioning,
+      !waitingForDialog(host)
+    else {
+      return
+    }
+    returning = nil
+    guard let snapshot = host.snapshot, visible.contains(focus.page),
+      snapshot.node(focus.page)?.generation == focus.generation,
+      snapshot.node(focus.target)?.generation == focus.targetGeneration,
+      let root = host.views[focus.page], let view = host.views[focus.target],
+      view.isDescendant(of: root), let owner = root.window,
+      owner === macInputWindow(host),
+      owner.firstResponder === owner || owner.firstResponder === host
+    else { return }
+    host.focusMacNodeById(focus.target, notifyEngine: false)
+  }
+
+  private(set) var visible = Set<UInt32>()
+  private(set) var toolbarRoutes = Set<UInt32>()
+  private(set) var showBack = false
+  private(set) var backRoute: UInt32?
+
+  func contains(_ node: UInt32) -> Bool { nodes.contains(node) }
+
+  @MainActor func update(
+    _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision
+  ) -> Set<UInt32> {
+    update(
+      host, snapshot, entriesChanged: revision.header.whole != 0 || !revision.entries.isEmpty,
+      removals: revision.removals)
+  }
+
+  @MainActor func update(
+    _ host: SessionView, _ snapshot: Snapshot, entriesChanged: Bool,
+    removals: UnsafeBufferPointer<ExactSceneRemoval>
+  ) -> Set<UInt32> {
+    // A delta replacing a generation must remove the old node, even if its entry is unchanged.
+    guard
+      entriesChanged
+        || removals.contains(where: { row in
+          row.table == SceneTable.entry.rawValue
+            || (row.table == SceneTable.node.rawValue
+              && nodes.contains(UInt32(truncatingIfNeeded: row.key)))
+        })
+    else { return [] }
     let entries = snapshot.entries
-    guard !entries.isEmpty else { return nil }
-    let tabbed = entries.contains { entryPresentedStack($0) != 0 }
-    var active = Set<UInt32>()
-    // Group by `(outlet, column)` so adaptive split routes keep BOTH `column=0` (primary list)
-    // and `column=1` (detail/empty placeholder) visible simultaneously (`Wave 6f P0-1`).
+    let before = visible
+    select(entries, sheets: host.routeSheets) { page in
+      guard before.contains(page), let root = host.views[page],
+        let target = host.activeFocusedMacNodeId(), let view = host.views[target],
+        view.isDescendant(of: root), let node = snapshot.node(target),
+        let parent = snapshot.node(page)
+      else { return }
+      coveredFocus[page] = ReturnFocus(
+        page: page, generation: parent.generation, target: target, targetGeneration: node.generation
+      )
+    }
+    for page in visible where !before.contains(page) {
+      if let focus = coveredFocus.removeValue(forKey: page) { returning = focus }
+    }
+    host.routeOwners.retainMounted(snapshot)
+    let next = Set(entries.map(\.node).filter { $0 != 0 })
+    let changed = nodes.symmetricDifference(next)
+    nodes = next
+    for id in changed where !next.contains(id) {
+      coveredFocus[id] = nil
+      host.views[id]?.isHidden = false
+    }
+    return changed
+  }
+
+  // A split shows one page per column,
+  // but the window has a single toolbar for its foreground stack.
+  private func select(
+    _ entries: [ExactSceneEntry], sheets: AppRouteSheets, covering: (UInt32) -> Void
+  ) {
     struct SlotKey: Hashable {
       let outlet: UInt32
       let column: UInt32
     }
-    var bySlot: [SlotKey: [ExactSceneEntry]] = [:]
-    for e in entries where e.modal_group == 0 {
-      if tabbed && entryPresentedStack(e) == 0 { continue }
-      bySlot[SlotKey(outlet: e.outlet, column: e.column), default: []].append(e)
+    struct Stack {
+      let top: UInt32
+      let pushed: Bool
     }
-    for (_, group) in bySlot {
-      if let top = group.last, top.node != 0 {
-        active.insert(top.node)
+    let tabbed = entries.contains { entryPresentedStack($0) != 0 }
+    var columns: [SlotKey: UInt32] = [:]
+    var stacks: [UInt32: Stack] = [:]
+    var modals: [UInt32: [ExactSceneEntry]] = [:]
+    for e in entries where !tabbed || entryPresentedStack(e) != 0 {
+      if e.modal_group == 0 {
+        columns[SlotKey(outlet: e.outlet, column: e.column)] = e.node
+        stacks[e.outlet] = Stack(top: e.node, pushed: stacks[e.outlet] != nil)
+      } else {
+        modals[e.modal_group, default: []].append(e)
       }
     }
-    // Also expose modal entry roots on top of the active stack.
-    for e in entries where e.modal_group != 0 && e.node != 0 {
-      if !tabbed || entryPresentedStack(e) != 0 {
-        active.insert(e.node)
+    let groups = modals.keys.sorted().compactMap { modals[$0] }
+    let firstSheet = sheets.prepare(groups)
+    visible = Set(columns.values)
+    var previous: UInt32?
+    for pages in groups {
+      guard let root = pages.first, let top = pages.last else { continue }
+      let inDocument = firstSheet.map { root.modal_group < $0 } ?? true
+      if root.presentation == ScenePresentation.fullscreen.rawValue {
+        // Hide the previous content even when the new page is transparent.
+        if inDocument {
+          for page in visible { covering(page) }
+          visible.removeAll()
+        } else if let previous {
+          covering(previous)
+          visible.remove(previous)
+        }
       }
+      if inDocument {
+        stacks = [root.modal_group: Stack(top: top.node, pushed: pages.count > 1)]
+      }
+      visible.insert(top.node)
+      previous = top.node
     }
-    return active
+    visible.remove(0)
+    toolbarRoutes = Set(stacks.values.map(\.top))
+    let pushed = stacks.values.filter(\.pushed)
+    showBack = !pushed.isEmpty
+    backRoute = pushed.count == 1 ? pushed.first?.top : nil
   }
+}
 
+extension SessionView {
   /// Sync hidden state of non-top entry subtrees so route pushes/tabs mount only the active screen
   /// while preserving offscreen tab state cleanly without detaching views (`Exact2 Trap 23`).
   func syncEntryVisibility(in snapshot: Snapshot) {
     let entries = snapshot.entries
     guard !entries.isEmpty else { return }
-    let active = activeEntryNodes(in: snapshot) ?? []
-    let tabbed = entries.contains { entryPresentedStack($0) != 0 }
+    let active = routeRoots.visible
     // Compute per-column horizontal offsets when an outlet has multiple active split columns
     // (`column=0` at x=0, `column=1` at x=col0.width, `column=2` at x=col0.width+col1.width)
     // because `splits.rs` sets each pane to `left: 0` with its column width (`Wave 6f P0-1`).
     var colOffsets: [UInt32: CGFloat] = [:]
     var activeByOutlet: [UInt32: [ExactSceneEntry]] = [:]
     for e in entries where e.modal_group == 0 && e.node != 0 && active.contains(e.node) {
-      if tabbed && entryPresentedStack(e) == 0 { continue }
       activeByOutlet[e.outlet, default: []].append(e)
     }
     for (_, group) in activeByOutlet where group.count > 1 {
@@ -62,21 +169,35 @@ extension SessionView {
     }
     for e in entries where e.node != 0 {
       guard let view = views[e.node] else { continue }
-      let hide = !active.contains(e.node)
+      let transform = macRouteTransform(snapshot, e.node, view.bounds.size)
+      let hide = !active.contains(e.node) || transform.hidden
       if view.isHidden != hide {
         view.isHidden = hide
       }
-      if !hide, let colX = colOffsets[e.node], abs(view.frame.origin.x - colX) > 0.5 {
-        var f = view.frame
-        f.origin.x = colX
-        view.frame = f
+      if !hide, let colX = colOffsets[e.node] {
+        let x = colX + transform.x
+        if abs(view.frame.origin.x - x) > 0.5 {
+          view.setFrameOrigin(NSPoint(x: x, y: view.frame.origin.y))
+        }
       }
     }
   }
 
   func performNavigationBack() -> Bool {
-    guard let session else { return false }
+    guard let session, !routeSheets.transitioning else { return false }
+    let button = appToolbarBack(self)
+    let generation = button.flatMap { snapshot?.node($0.id)?.generation }
     flushPendingFocusOut()
+    guard self.session == session else { return false }
+    if let button {
+      guard let generation, let current = appToolbarBack(self), current.id == button.id,
+        current.enabled, snapshot?.node(button.id)?.generation == generation
+      else { return false }
+      // Confirming marked text can disable or remove Back. A worker may
+      // publish that change later, so this invocation only confirms the edit.
+      guard prepareAppBackEdit(self) else { return false }
+      if finishAppFieldComposition(self) { return true }
+    }
     guard postAppBack(session) else { return false }
     take()
     return true

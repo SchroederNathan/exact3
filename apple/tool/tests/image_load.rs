@@ -1,19 +1,19 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator regression and P9 tests for `<image load=...>`.
+//! Simulator checks for UIKit image load and error handlers.
 //!
 //! Compiles the real production Swift sources (`ImageHost.swift`, `ImageView.swift`,
-//! `ImageLoader.swift`, `ImageLoad.swift`, `ImageDecodeScheduler.swift`, `ImageDiskCache.swift`)
+//! `ImageLoader.swift`, `ImageLoad.swift`, `ImageDecodeScheduler.swift`, `ImageDiskCache.swift`, `ImagePixels.swift`)
 //! for `iphonesimulator` and executes them on an iOS Simulator via `xcrun simctl spawn` to verify:
 //! 1. Successful image loads dispatch `SceneNativeEvent.load` asynchronously after `imageFace`
 //!    and `reportImageSizes` (no re-entrancy inside `apply()`).
 //! 2. Repeated `imageFace` with the same `(generation, kind, source)` does not double-fire `load`.
 //! 3. Changing `source` to a new image fires `load` once for the new source (including after a
 //!    failed intermediate source).
-//! 4. Failed loads (`size == nil`, zero size, unknown symbol) never fire `load`.
+//! 4. Missing images dispatch `error` once. Clearing a source delivers neither event.
 //! 5. Stale source, generation, and replaced/recycled view fences drop stale `load` completions.
 //! 6. Row-raster `reportNaturalImageSize` (without a mounted `SceneImageView`) fires `load` once.
-//! 7. W1 seeded mutations (dropping the hook call or the stale-source fence) fail the test.
+//! 7. Dropping a hook or a stale-source check, or sending a load on failure, fails the test.
 //! 8. P9: compiling `ImageHost.swift` without `ImageLoad.swift` / `SceneNativeEvent` under
 //!    `-Osize -whole-module-optimization` emits zero `ImageLoadHost` or hook symbols.
 
@@ -79,6 +79,18 @@ struct ExactSceneImageStyle {
   var tint: UInt32 = 0
   var light: UInt32 = 0
   var dark: UInt32 = 0
+  var symbol_rendering: UInt32 = 0
+  var symbol_ink: UInt32 = 0
+  var palette_count: UInt32 = 0
+  var palette_1_light: UInt32 = 0
+  var palette_1_dark: UInt32 = 0
+  var palette_1_role: UInt32 = 0
+  var palette_2_light: UInt32 = 0
+  var palette_2_dark: UInt32 = 0
+  var palette_2_role: UInt32 = 0
+  var palette_3_light: UInt32 = 0
+  var palette_3_dark: UInt32 = 0
+  var palette_3_role: UInt32 = 0
 }
 
 struct ExactSceneNaturalImageSize {
@@ -171,6 +183,9 @@ final class Snapshot {
 }
 
 final class SessionView: UIView {
+  func symbolImage(_ key: String) -> UIImage? {
+    UIImage(systemName: key, compatibleWith: traitCollection)
+  }
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
@@ -200,7 +215,7 @@ import Foundation
 import UIKit
 
 enum SceneNativeEvent: UInt32 {
-  case activate = 0, load = 21
+  case activate = 0, load = 21, imageerror = 38
 }
 
 struct ExactSceneTarget {
@@ -268,8 +283,15 @@ extension SessionView {
   _ view: SessionView, _ id: UInt32, _ generation: UInt32, _ kind: UInt32, _ source: String,
   _ imageView: UIView?
 ) {
-  ImageLoadHost.notifyLoaded(
-    view, id: id, generation: generation, kind: kind, source: source, view: imageView)
+  ImageLoadHost.notify(
+    view, id: id, generation: generation, kind: kind, source: source, view: imageView, event: .load)
+}
+@MainActor @inline(__always) func notifyImageFailedHook(
+  _ view: SessionView, _ id: UInt32, _ generation: UInt32, _ kind: UInt32, _ source: String,
+  _ imageView: UIView?
+) {
+  ImageLoadHost.notify(
+    view, id: id, generation: generation, kind: kind, source: source, view: imageView, event: .imageerror)
 }
 @MainActor @inline(__always) func resetImageLoadHook(_ view: SessionView, _ id: UInt32) {
   ImageLoadHost.reset(view, id: id)
@@ -317,28 +339,65 @@ struct ImageLoadMain {
     pump()
     check(host.eventLog.count == 1, "unchanged source must not re-fire load event")
 
+    let original = v1.image
+    let gray = (1...255).map { UInt32($0) }.first { nativeSymbolInk($0) == .systemGray }!
+    snap.styles[1] = ExactSceneImageStyle(symbol_ink: gray)
+    host.imageFace(1)
+    check(v1.tintColor == .systemGray, "system symbol ink became transparent")
+    snap.styles[1] = ExactSceneImageStyle(symbol_rendering: SceneKernelSymbolRendering.palette.rawValue,
+      palette_count: 2, palette_1_light: .max, palette_1_dark: .max, palette_2_role: gray)
+    host.imageFace(1)
+    check(v1.preferredSymbolConfiguration != nil, "unchanged source missed palette")
+    var ids: [UInt32] = [100, 1]
+    let configured = host.buttonSymbol(snap, &ids)?.1
+    let initialPaint = v1.preferredSymbolConfiguration
+    snap.styles[1]?.palette_2_role = 0
+    snap.styles[1]?.palette_2_light = 0xff0000ff
+    snap.styles[1]?.palette_2_dark = 0xff0000ff
+    host.imageFace(1)
+    let changedPaint = v1.preferredSymbolConfiguration
+    check(changedPaint != nil && changedPaint != initialPaint, "palette-only update missed")
+    ids = [100, 1]
+    check(host.buttonSymbol(snap, &ids)?.1.configuration != configured?.configuration,
+      "button kept previous palette")
+    snap.styles[1] = nil
+    host.imageFace(1)
+    ids = [100, 1]
+    let plain = host.buttonSymbol(snap, &ids)?.1
+    check(configured != nil && plain != nil && configured?.configuration != plain?.configuration,
+      "button lost its configured symbol")
+    check(v1.image === original && v1.preferredSymbolConfiguration == nil && v1.tintColor != .systemGray,
+      "symbol kept stale paint or reloaded its source")
+    pump()
+    check(host.eventLog.count == 1, "a paint change triggered a second load")
+
     // 2. Source change to another valid symbol -> fires once for the new source.
     snap.setSource(1, kind: 2, source: "heart")
     host.imageFace(1)
     pump()
     check(host.eventLog.count == 2, "source change to heart must fire load once, got \(host.eventLog.count)")
 
-    // 3. Failed image (unknown symbol) and empty source -> must NOT fire load.
+    // 3. A missing symbol is a failure. An explicit clear is silent.
     snap.setSource(1, kind: 2, source: "exact.nonexistent.symbol.zzzz")
     host.imageFace(1)
+    check(host.eventLog.count == 2, "error must be deferred")
     pump()
-    check(host.eventLog.count == 2, "unknown symbol must not fire load")
+    check(host.eventLog.count == 3 && host.eventLog.last?.3 == .imageerror,
+      "missing symbol must deliver one error")
+    host.imageFace(1)
+    pump()
+    check(host.eventLog.count == 3, "repaint repeated an image error")
 
     snap.setSource(1, kind: 0, source: "")
     host.imageFace(1)
     pump()
-    check(host.eventLog.count == 2, "empty source (size == nil) must not fire load")
+    check(host.eventLog.count == 3, "clearing the source must not fire either event")
 
     // Switching back to a valid source after failure/empty -> fires load again.
     snap.setSource(1, kind: 2, source: "heart")
     host.imageFace(1)
     pump()
-    check(host.eventLog.count == 3, "reloading heart after failure must fire load, got \(host.eventLog.count)")
+    check(host.eventLog.count == 4 && host.eventLog.last?.3 == .load, "reloading heart after failure must fire load, got \(host.eventLog.count)")
 
     // 4a. Stale source fence: source mutates before async flush -> dropped.
     let v2 = SceneImageView()
@@ -374,7 +433,7 @@ struct ImageLoadMain {
     host.resetRecycledImage(1, v1)
     host.imageFace(1)
     pump()
-    check(host.eventLog.count == 4, "recycled image reset must allow load to fire again")
+    check(host.eventLog.count == 5, "recycled image reset must allow load to fire again")
 
     // 5. Row-raster reportNaturalImageSize (no mounted SceneImageView): fires once, ignores nil/zero.
     snap.nodes[5] = ExactSceneNode(node: 5, generation: 7)
@@ -407,6 +466,50 @@ struct ImageLoadMain {
     check(
       host.eventLog.filter { $0.0 == 5 }.count == 2,
       "row-raster source cycling back to thumb.png after failure must fire load again")
+
+    // Replacing a missing image before delivery drops its stale error.
+    let broken = SceneImageView()
+    host.views[13] = broken
+    snap.nodes[13] = ExactSceneNode(node: 13, generation: 2)
+    snap.setSource(13, kind: 2, source: "exact.nonexistent.symbol.zzzz")
+    host.imageFace(13)
+    snap.setSource(13, kind: 2, source: "star")
+    host.imageFace(13)
+    pump()
+    let replaced = host.eventLog.filter { $0.0 == 13 }
+    check(replaced.count == 1 && replaced.first?.3 == .load, "stale error replaced load")
+
+    snap.nodes[14] = ExactSceneNode(node: 14, generation: 1)
+    snap.setSource(14, kind: 1, source: "missing.png")
+    host.reportImageFailure(id: 14, generation: 1, kind: 1, source: "old.png")
+    pump()
+    check(!host.eventLog.contains { $0.0 == 14 }, "stale raster error")
+    host.reportImageFailure(id: 14, generation: 1, kind: 1, source: "missing.png")
+    pump()
+    let failed = host.eventLog.filter { $0.0 == 14 }
+    check(failed.count == 1 && failed.first?.3 == .imageerror, "missing raster error")
+
+    // A real asynchronous bundle miss takes the same path as a failed transfer.
+    let asset = SceneImageView()
+    host.views[15] = asset
+    snap.nodes[15] = ExactSceneNode(node: 15, generation: 1)
+    snap.setSource(15, kind: 1, source: "no-such-bundled-image.png")
+    let sizeCount = host.sizeReports.count
+    host.imageFace(15)
+    let deadline = Date().addingTimeInterval(5)
+    while !host.eventLog.contains(where: { $0.0 == 15 }) && Date() < deadline { pump() }
+    let result = host.eventLog.filter { $0.0 == 15 }
+    check(result.count == 1 && result.first?.3 == .imageerror, "missing asset must deliver an error")
+    check(host.sizeReports.count == sizeCount, "failed asset published a size")
+
+    // A queued failure cannot follow the slot to a replacement view.
+    host.views[16] = SceneImageView()
+    snap.nodes[16] = ExactSceneNode(node: 16, generation: 1)
+    snap.setSource(16, kind: 2, source: "exact.nonexistent.symbol.zzzz")
+    host.imageFace(16)
+    host.views[16] = SceneImageView()
+    pump()
+    check(!host.eventLog.contains { $0.0 == 16 }, "failure reached a replacement view")
 
     // 6. Detach on session close clears pending loads.
     let v6 = SceneImageView()
@@ -516,6 +619,10 @@ struct ImageLoadMain {
       host.imageFace(12)
       let bg = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!
       let photo = bg.contentView as! UIImageView
+      hero.preferredSymbolConfiguration = initialPaint
+      check(photo.preferredSymbolConfiguration == initialPaint, "edge image missed paint")
+      hero.preferredSymbolConfiguration = changedPaint
+      check(photo.preferredSymbolConfiguration == changedPaint, "edge image kept old palette")
       for height: CGFloat in [40, 20, 0] {
         owner.additionalSafeAreaInsets = UIEdgeInsets(top: height, left: 10, bottom: 5, right: 17)
         window.layoutIfNeeded()
@@ -523,15 +630,28 @@ struct ImageLoadMain {
         check(hero.frame == box && hero.convert(photo.bounds, from: photo) == hero.bounds, "sharp box moved")
         let top = host.safeAreaInsets.top, left = host.safeAreaInsets.left
         check(top >= height && left >= 10, "owner safe area")
+        check(hero.image == nil, "two image owners can paint the same photo after a fold")
         check(bg.frame == CGRect(x: -left, y: -top, width: 320 + left, height: 160 + top), "edge bands \(bg.frame)")
-        check(photo.image === bitmap && hero.image === bitmap, "replaced decoded bitmap")
+        check(photo.image === bitmap && resolvedSceneImage(hero) === bitmap, "replaced decoded bitmap")
+        let shared = renderSharePicture(hero)
+        check(shared.size == box.size && shared.scale == hero.traitCollection.displayScale,
+          "share the sharp box at display scale")
+        let thumbnail = sharePreview(shared)
+        check(thumbnail.cgImage?.width == 192 && thumbnail.cgImage?.height == 96,
+          "preview preserves the crop without a full-size transfer")
+        let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        sample.draw(shared.cgImage!, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = sample.data!.assumingMemoryBound(to: UInt8.self)
+        check(pixel[0] > 240 && pixel[1] < 15 && pixel[2] < 15 && pixel[3] > 240,
+          "shared photo is blank or includes extended bands")
         check(photo.contentMode == .scaleAspectFill && photo.clipsToBounds && !hero.clipsToBounds, "crop")
         check(!bg.isUserInteractionEnabled && bg.accessibilityElementsHidden && hero.accessibilityLabel == "Photo", "extra target")
       }
-      hero.image = symbol
+      hero.displayedImage = symbol
       window.layoutIfNeeded()
       check(hero.convert(photo.bounds, from: photo) == hero.bounds, "symbol alignment changed crop")
-      hero.image = bitmap
+      hero.displayedImage = bitmap
       let scroll = UIScrollView(frame: host.bounds.offsetBy(dx: 0, dy: 12))
       scroll.contentSize = CGSize(width: 390, height: 1800)
       host.addSubview(scroll)
@@ -541,10 +661,14 @@ struct ImageLoadMain {
         scroll.contentOffset.y = y
         window.layoutIfNeeded()
         let edge = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!
-        let sharp = edge.contentView!
+        let sharp = edge.contentView as! UIImageView
+        check(sharp.preferredSymbolConfiguration == changedPaint, "edge remount lost palette")
         check(hero.frame == box && hero.convert(sharp.bounds, from: sharp) == hero.bounds, "scroll changed crop")
         check(scroll.safeAreaInsets.top == host.safeAreaInsets.top - 12 && edge.frame.minY == -scroll.safeAreaInsets.top, "scroll changed local band")
       }
+      hero.preferredSymbolConfiguration = nil
+      let moved = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!
+      check((moved.contentView as! UIImageView).preferredSymbolConfiguration == nil, "edge palette not cleared")
       let container = UIView(frame: host.bounds)
       scroll.addSubview(container)
       container.addSubview(hero)
@@ -585,6 +709,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
     let image_loader = root.join("apple/swift/ImageLoader.swift");
     let decode_sched = root.join("apple/image-pipeline/ImageDecodeScheduler.swift");
     let disk_cache = root.join("apple/image-pipeline/ImageDiskCache.swift");
+    let image_pixels = root.join("apple/image-pipeline/ImagePixels.swift");
 
     let tmp = tempfile::tempdir().unwrap();
     let stubs_path = tmp.path().join("Stubs.swift");
@@ -616,6 +741,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
             image_loader.to_str().unwrap(),
             decode_sched.to_str().unwrap(),
             disk_cache.to_str().unwrap(),
+            image_pixels.to_str().unwrap(),
         ])
         .output()
         .expect("compile P9 image object");
@@ -640,6 +766,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
     for forbidden in [
         "ImageLoadHost",
         "notifyImageLoadedHook",
+        "notifyImageFailedHook",
         "syncImageLoadSourceHook",
         "resetImageLoadHook",
     ] {
@@ -657,7 +784,16 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
         let bin_path = dir.join(name);
         fs::write(&host_path, host_src).unwrap();
         fs::write(&load_path, load_src).unwrap();
-        fs::write(&harness_path, IMAGE_LOAD_HARNESS_SWIFT).unwrap();
+        fs::write(
+            &harness_path,
+            format!(
+                "{}\n{}\n{}",
+                exact_scene_images::SYMBOL_INK_SWIFT,
+                include_str!("../../image-pipeline/SymbolPaint.swift"),
+                IMAGE_LOAD_HARNESS_SWIFT
+            ),
+        )
+        .unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -675,6 +811,11 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
                 image_loader.to_str().unwrap(),
                 decode_sched.to_str().unwrap(),
                 disk_cache.to_str().unwrap(),
+                image_pixels.to_str().unwrap(),
+                root.join("apple/swift/Share.swift").to_str().unwrap(),
+                root.join("apple/swift/ShareRequest.swift")
+                    .to_str()
+                    .unwrap(),
                 root.join("apple/image-pipeline/ImageEdges.swift")
                     .to_str()
                     .unwrap(),
@@ -730,6 +871,18 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
         "image_load_seeded_stale",
     );
 
+    let swapped = image_load_src.replace(
+        "sessionView.nativeInput(target, entry.event)",
+        "sessionView.nativeInput(target, .load)",
+    );
+    assert_ne!(swapped, image_load_src);
+    let bin_swapped = compile(
+        tmp.path(),
+        &image_host_src,
+        &swapped,
+        "image_load_seeded_wrong_result",
+    );
+
     let sim = Simulator::fresh_named("image-load").expect("owned simulator");
 
     let run = |path: &Path| {
@@ -756,6 +909,14 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
         String::from_utf8_lossy(&res_no_hook.stderr).contains("expected 1 load event"),
         "unexpected no-hook stderr: {}",
         String::from_utf8_lossy(&res_no_hook.stderr)
+    );
+
+    let wrong = run(&bin_swapped);
+    assert!(!wrong.status.success());
+    let stderr = String::from_utf8_lossy(&wrong.stderr);
+    assert!(
+        stderr.contains("missing symbol must deliver one error"),
+        "{stderr}"
     );
 
     let res_stale = run(&bin_stale);

@@ -1,5 +1,64 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn routed_haptic_update_selects_one_release_for_every_window() {
+    use super::super::{DeliveryHooks, SwiftHooks};
+    use std::process::Command;
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("Launch.swift");
+    let header = temp.path().join("App.h");
+    let bin = temp.path().join("Launch");
+    // Each release is represented by its cue byte. The app handle exposes the selected byte.
+    std::fs::write(
+        &header,
+        r#"#include <stdint.h>
+#include <stddef.h>
+static inline void *exact_app_create(const uint8_t *bytes, size_t count) {
+    return count == 1 ? (void *)(uintptr_t)*bytes : NULL;
+}
+static inline void exact_app_destroy(void *app) {}
+"#,
+    )
+    .unwrap();
+    let fixture = include_str!("../../tests/haptics/Routed.swift");
+    for ibex_carrier in [false, true] {
+        let mut links = String::new();
+        SwiftHooks {
+            window_host: true,
+            in_app_abi: true,
+            delivery: DeliveryHooks::View,
+            ibex_carrier,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        let mut hooks = String::new();
+        emit_app_hooks(&mut hooks, true, ibex_carrier);
+        assert!(links.contains(&hooks));
+        assert!(!links.contains("DeliveryHost.transfer(from: screen"));
+        let prepare = links
+            .lines()
+            .find(|line| line.contains("func prepareIbexCarrier("))
+            .unwrap();
+        let screen = format!("extension ScreenController {{\n{prepare}\n}}");
+        std::fs::write(&source, format!("{fixture}\n{hooks}\n{screen}")).unwrap();
+        let mut build = Command::new("xcrun");
+        build.args(["swiftc", "-parse-as-library", "-warnings-as-errors"]);
+        build.arg("-import-objc-header").arg(&header);
+        if ibex_carrier {
+            build.args(["-D", "CARRIER"]);
+        }
+        let output = build.arg(&source).arg("-o").arg(&bin).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(Command::new(&bin).status().unwrap().success());
+    }
+}
+
 #[test]
 fn declared_route_detents_emit_links_swift_table_and_omit_when_unused() {
     let src = r#"
@@ -75,5 +134,179 @@ component Huge
             plain.contains("@inline(__always) func declaredRouteDetents"),
             "{plain}"
         );
+    }
+}
+
+#[test]
+fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
+    let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let selectable =
+        contract::compile("component App:\n  view:\n    text \"Entry\" user-select=\"text\"\n")
+            .unwrap();
+    let grouped = contract::compile(
+        "component App:\n  view:\n    column user-select=\"text\":\n      text \"One\"\n      text \"Two\"\n",
+    )
+    .unwrap();
+    let painted = contract::compile(r#"component App:
+  view:
+    column rotate="45deg" background-image="linear-gradient(to top, #000000 0%, #ffffff 100%)" box-shadow="0px 2px 3px #000000":
+      text "Entry"
+"#).unwrap();
+    let files = [
+        "SelectableParagraph.swift",
+        "TextSelection.swift",
+        "TextSelectionLayout.swift",
+        "NativeGradient.swift",
+        "UIKitGradient.swift",
+        "BoxShadowHost.swift",
+        "TransformHost.swift",
+        "TransitionTiming.swift",
+    ];
+    let readers = |plan: &exact_plan::Plan, canvas, resident, dynamic_core| {
+        let mut sources = Vec::new();
+        attach_effect_hosts(
+            plan,
+            canvas,
+            resident,
+            dynamic_core,
+            crate::selection::uses_box_transforms(plan),
+            &mut sources,
+        );
+        files
+            .into_iter()
+            .filter(|file| sources.iter().any(|p| p.ends_with(file)))
+            .collect::<Vec<_>>()
+    };
+    assert!(readers(&plain, false, false, false).is_empty());
+    assert_eq!(
+        readers(&selectable, false, false, false),
+        ["SelectableParagraph.swift"]
+    );
+    assert_eq!(readers(&grouped, false, false, false), files[1..3]);
+    assert!(readers(&grouped, true, false, false).is_empty());
+    assert_eq!(readers(&painted, false, false, false), files[3..]);
+    assert_eq!(readers(&plain, false, true, false), files);
+    assert_eq!(readers(&plain, false, false, true), files);
+    assert!(readers(&painted, true, false, false).is_empty());
+    assert!(readers(&selectable, true, false, false).is_empty());
+}
+
+#[test]
+fn a_clear_navigation_bar_tracks_the_scroll_even_without_inset_reads() {
+    let source = include_str!("../../tests/navigation/window_padding.contract").replace(
+        r#"padding-top="max(140px, env(safe-area-inset-top))" padding-bottom="max(90px, env(safe-area-inset-bottom))""#,
+        "padding=0",
+    );
+    let policy = |s: &str| owner_policy(&contract::compile(s).unwrap());
+    let clear = policy(&source);
+    assert!(!clear.inset_padding);
+    assert!(clear.enabled);
+    assert!(!policy(&source.replace("transparent", "auto")).enabled);
+    assert!(!policy(&source.replace("transparent", "none")).enabled);
+}
+
+#[test]
+fn a_clear_navigation_bar_preserves_clearance_for_scroll_consumers() {
+    let source = r#"routes nav:
+  home "/"
+component App:
+  state cards = [1, 2]
+  view:
+    main navigationBack="back" viewport-fit="cover":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBar="transparent" navigationScroll="places":
+          header:
+            h1 "Places"
+          list id="places" virtualized=true estimated-item-height=40 height=200 padding=0:
+            for card in cards key=card:
+              box reorderFor="places" height=40
+"#;
+    for mode in ["transparent", "auto"] {
+        let plan = contract::compile(&source.replace("transparent", mode)).unwrap();
+        let owner = owner_policy(&plan);
+        assert!(!owner.inset_padding);
+        for (gestures, snap, reveal) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut out = String::new();
+            super::super::SwiftHooks {
+                owner: OwnerPolicy {
+                    element_scroll: reveal,
+                    ..owner
+                },
+                gestures,
+                snap,
+                scroll: true,
+                viewport: true,
+                ..Default::default()
+            }
+            .emit(&mut out);
+            assert_eq!(out.contains("scrollInsets.applied["), mode == "transparent");
+        }
+    }
+}
+
+#[test]
+fn uikit_list_reveal_selects_the_window_and_acknowledged_scroll_together() {
+    let source = r#"component App
+  state count = 0
+  action load
+    count = 200
+    scrollIntoView("feed", 199, block="end")
+  view
+    column
+      button "Load" press=load
+      list id="feed" listStyle="none" virtualized=true estimated-item-height=36 width=320 height=180
+        for i in range(count) key=i
+          text `Item ${i}` height=36
+"#;
+    let plain = source.replace("    scrollIntoView(\"feed\", 199, block=\"end\")\n", "");
+    for (src, window, reveal) in [
+        (source, true, true),
+        (plain.as_str(), true, false),
+        (
+            include_str!("../../../../apps/hello/app.contract"),
+            false,
+            false,
+        ),
+    ] {
+        let plan = contract::compile(src).unwrap();
+        let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        let mask: u32 = product
+            .split_once("property_mask: ")
+            .unwrap()
+            .1
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(mask & exact_core_plan::WINDOWS != 0, window);
+        assert_eq!(mask & exact_core_plan::HOST_COMMANDS != 0, reveal);
+        let mut sources = Vec::new();
+        let mut header = String::new();
+        let mut registry = String::new();
+        let inputs = crate::build::CapturedInputs::for_plan(&plan, false, window, false, false);
+        crate::build::sharing::emit(
+            inputs,
+            crate::build::sharing::Commands {
+                reveal: owner_policy(&plan).element_scroll,
+                ..Default::default()
+            },
+            &mut sources,
+            &mut header,
+            &mut registry,
+        );
+        for name in ["FieldCommands.swift", "Reveal.swift"] {
+            assert_eq!(sources.iter().any(|path| path.ends_with(name)), reveal);
+        }
+        for entry in ["take_host_commands", "acknowledge_host_commands"] {
+            assert_eq!(
+                registry.contains(&format!("exact_clock_shown_{entry}")),
+                reveal
+            );
+        }
     }
 }

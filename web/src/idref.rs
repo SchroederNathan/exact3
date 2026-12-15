@@ -38,9 +38,8 @@ pub(crate) fn site_scope(
     parent: Option<exact_plan::NodesId>,
     arm: Option<exact_plan::ArmsId>,
 ) -> Scope {
-    parent_arms(plan, parent, arm)
-        .last()
-        .map(|a| Scope::at_arm(plan, *a))
+    arm.or_else(|| parent.and_then(|node| crate::projection::enclosing_arm(plan, node)))
+        .map(|a| Scope::at_arm(plan, a))
         .unwrap_or_default()
 }
 pub(crate) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
@@ -231,7 +230,7 @@ pub(crate) struct Declarations {
 
 fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
     plan.facts.id_declarations.get_or_init(|| {
-        let proof = Plan::new(plan);
+        let proof = plan.unselected();
         let mut declarations = Declarations::default();
         for site in 0..plan.nodes.len() {
             let Some(id) = id_binding(plan, site) else {
@@ -362,7 +361,7 @@ fn native_dialog_command(
 }
 
 fn text_constant(plan: &Plan, site: usize, code: Code) -> Option<String> {
-    let proof = Plan::new(plan);
+    let proof = plan.unselected();
     match crate::expr::id_text(&proof, code, &id_scope(&proof, site))? {
         IdText::Constant(text) => Some(text),
         IdText::Edges { .. } => None,
@@ -409,8 +408,9 @@ pub(crate) fn command_target(
     source: Option<usize>,
     name: &str,
     tag: &str,
+    command: &str,
 ) -> Result<DialogTarget, String> {
-    let subject = format!("browser Command showModal target {name:?}");
+    let subject = format!("browser Command {command} target {name:?}");
     let matches_tag = |site| {
         let node = plan.node(NodesId(site as u32));
         crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(element, _)| element == tag)

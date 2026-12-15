@@ -16,15 +16,17 @@ use exact_core::{
 };
 use exact_layout::*;
 
+mod reservation;
+#[cfg(exact_select_control)]
+mod select;
+
 pub(crate) struct CoreLeaf {
     kind: LayoutKind,
     text: DriverText,
     reservation: Option<Rc<str>>,
     font: FontSize,
     natural: Option<(f32, f32)>,
-    /// Native button caption sizing policy (`LLP 1258.003` D1): when `Some(chrome_w)` (`20*64` for
-    /// bezeled buttons matching `Controls.swift`'s `insetX = 10 pt`, `0` for `appearance="none"`),
-    /// non-empty button captions measure via `TextSource::unwrapped` in 1/64 px layout units.
+    /// Fallback horizontal allowance for a native title in 1/64 pt (LLP 1258.003 D1).
     button_chrome_x: Option<i32>,
     measurer: Rc<RefCell<TextSource>>,
     asked: Rc<Cell<u64>>,
@@ -118,6 +120,15 @@ impl CoreLeaf {
         match self.kind {
             LayoutKind::Button => {
                 let [def_w, def_h] = native_button_size();
+                // A symbol caption has no independent box. The platform measures
+                // the whole face, including spacing between the symbol and title.
+                let points = |p: f32| {
+                    LayoutUnit::from_f64(f64::from(p), Rounding::Ceil).map_or(0, |u| u.raw())
+                };
+                let (face_w, face_h) = self
+                    .natural
+                    .map(|(w, h)| (points(w), points(h)))
+                    .unwrap_or_default();
                 if let Some(chrome_x) = self.button_chrome_x {
                     let label = self.text.trim();
                     if !label.is_empty() {
@@ -142,11 +153,9 @@ impl CoreLeaf {
                                 }
                             }
                             let chrome_y = if chrome_x > 0 { 12 * 64 } else { 0 };
-                            let max_w = text_w
-                                .saturating_add(chrome_x)
-                                .max(def_w.min(text_w.saturating_add(chrome_x)));
+                            let max_w = text_w.saturating_add(chrome_x).max(face_w);
                             let min_w = max_w.min(def_w);
-                            let h = text_h.saturating_add(chrome_y).max(def_h);
+                            let h = text_h.saturating_add(chrome_y).max(def_h).max(face_h);
                             let mut m = LeafMetrics::fixed([
                                 known[0].unwrap_or(u(max_w)),
                                 known[1].unwrap_or(u(h)),
@@ -164,12 +173,12 @@ impl CoreLeaf {
                         }
                     }
                 }
-                let [w, h] = [def_w, def_h];
+                let [w, h] = [def_w.max(face_w), def_h.max(face_h)];
                 let mut m =
                     LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
                 m.baseline = Some(u(h).min(m.size[1]));
                 m.contributions[0] = MinMaxSizes {
-                    min_content: u(w),
+                    min_content: u(w.min(def_w)),
                     max_content: u(w),
                 };
                 m.contributions[1] = MinMaxSizes {
@@ -180,17 +189,11 @@ impl CoreLeaf {
             }
             k if k.is_form_control() => {
                 let [w, h] = form_control_size(k).unwrap_or([0, 0]);
-                let mut m =
-                    LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
+                #[cfg(exact_select_control)]
+                let w = self.select_width(w, font)?;
+                let mut m = LeafMetrics::fixed([u(w), u(h)]);
+                m.size = [known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))];
                 m.baseline = Some(u(h).min(m.size[1]));
-                m.contributions[0] = MinMaxSizes {
-                    min_content: u(w),
-                    max_content: u(w),
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: u(h),
-                    max_content: u(h),
-                };
                 return Ok(m);
             }
             LayoutKind::Progress => {
@@ -533,6 +536,11 @@ impl MeasureLeaf for CoreLeaf {
 }
 
 impl super::NodeMeta {
+    pub(crate) fn owns_caption(&self) -> bool {
+        self.kind == LayoutKind::Button
+            || (cfg!(exact_select_control) && self.kind == LayoutKind::Select)
+    }
+
     fn leaf_key(&self) -> Result<Option<NodeKey>, CoreFault> {
         if self.is_caption {
             return Ok(None);
@@ -542,8 +550,8 @@ impl super::NodeMeta {
 }
 
 impl super::CoreLayoutDriver {
-    pub(crate) fn keeps_line_lengths(&self, kind: LayoutKind) -> bool {
-        !self.is_tier2_text(kind)
+    pub(crate) fn keeps_line_lengths(&self, kind: LayoutKind, style: &ComputedStyle) -> bool {
+        !self.is_tier2_text(kind, style)
             && matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
             && self.measurer.borrow().uses_default_grid()
     }
@@ -573,6 +581,8 @@ impl super::CoreLayoutDriver {
     ) -> (Rc<dyn MeasureLeaf>, Rc<Cell<i32>>) {
         let natural = self.intrinsic.get(&id).copied();
         let reservation = self.reservations.get(&id).cloned();
+        #[cfg(exact_select_control)]
+        let reservation = self.option_labels(id, kind).or(reservation);
         let text = if matches!(kind, LayoutKind::Text | LayoutKind::AbsentText) {
             let transform = style.text_transform();
             if transform != 0 {
@@ -584,11 +594,31 @@ impl super::CoreLayoutDriver {
         } else {
             text.clone()
         };
+        let font = font_size(kind, style);
+        let (measured_kind, text, reservation) =
+            if kind == LayoutKind::TextArea && style.content_sized_field() {
+                let value = if text.is_empty() {
+                    reservation.as_deref().unwrap_or("")
+                } else {
+                    &text
+                };
+                // Keep a caret line in an empty editor and after a final hard break.
+                let measured = if value.is_empty() || value.ends_with('\n') {
+                    DriverText::from_owned(format!("{value}\u{200b}"))
+                } else if text.is_empty() {
+                    DriverText::from_owned(value.into())
+                } else {
+                    text
+                };
+                (LayoutKind::Text, measured, None)
+            } else {
+                (kind, text, reservation)
+            };
         let leaf = CoreLeaf::with_natural(
-            kind,
+            measured_kind,
             text,
             reservation,
-            font_size(kind, style),
+            font,
             natural,
             None,
             self.measurer.clone(),
@@ -617,6 +647,32 @@ impl super::CoreLayoutDriver {
             }
         };
         (leaf, first_line)
+    }
+
+    #[cfg(exact_host_appkit)]
+    pub(crate) fn refresh_text_leaves(&mut self) {
+        let leaves: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|(_, meta)| {
+                let key = meta.key?;
+                let kind = meta.kind;
+                if meta.is_caption
+                    || !self.uses_measured_leaf(kind, &meta.style)
+                    || !(kind.is_text() || kind.is_form_control() || kind == LayoutKind::Button)
+                {
+                    return None;
+                }
+                Some((*self.key_to_slot.find(&key)?, key, kind))
+            })
+            .collect();
+        for (id, key, kind) in leaves {
+            if kind == LayoutKind::Button && self.native_button_sizing {
+                self.mark_button_dirty(id);
+            } else {
+                self.refresh_leaf(id, key);
+            }
+        }
     }
 
     pub(crate) fn refresh_leaf(&mut self, id: SlotId, key: NodeKey) {
@@ -686,7 +742,7 @@ impl super::CoreLayoutDriver {
             }
         }
         if let Some(key) = key {
-            if self.is_tier2_text(kind) {
+            if self.is_tier2_text(kind, &meta.style) {
                 self.sync_inline_text_runs(id, key, kind, &meta.style.clone(), &meta.text.clone());
             } else {
                 self.refresh_leaf(id, key);
@@ -702,50 +758,6 @@ impl super::CoreLayoutDriver {
             }
             self.intrinsic.remove(&id);
         }
-    }
-
-    pub(crate) fn clear_reservation(&mut self, id: SlotId) {
-        if self.reservations.contains_key(&id) {
-            if self.txn_active && self.reservations_before.is_none() {
-                self.reservations_before = Some(self.reservations.clone());
-            }
-            self.reservations.remove(&id);
-        }
-    }
-
-    pub(crate) fn set_leaf_reservation(
-        &mut self,
-        id: SlotId,
-        reservation: Option<&str>,
-    ) -> Result<(), CoreFault> {
-        let Some(meta) = self.nodes.find(&super::slot_key(id)) else {
-            return Ok(());
-        };
-        let kind = meta.kind;
-        if !matches!(kind, LayoutKind::Text | LayoutKind::AbsentText) {
-            return Ok(());
-        }
-        if self.reservations.get(&id).map(|s| s.as_ref()) == reservation {
-            return Ok(());
-        }
-        let key = meta.leaf_key()?;
-        if self.txn_active && self.reservations_before.is_none() {
-            self.reservations_before = Some(self.reservations.clone());
-        }
-        match reservation {
-            Some(text) => {
-                self.reservations.insert(id, Rc::from(text));
-            }
-            None => {
-                self.reservations.remove(&id);
-            }
-        }
-        if let Some(key) = key {
-            if !self.is_tier2_text(kind) {
-                self.refresh_leaf(id, key);
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn set_image_intrinsic(
@@ -764,6 +776,7 @@ impl super::CoreLayoutDriver {
                 | LayoutKind::WebView
                 | LayoutKind::Field
                 | LayoutKind::TextArea
+                | LayoutKind::NativeView
         ) {
             return Err(CoreFault::TypeMismatch);
         }
@@ -779,16 +792,15 @@ impl super::CoreLayoutDriver {
         if self.txn_active && self.intrinsic_before.is_none() {
             self.intrinsic_before = Some(self.intrinsic.clone());
         }
-        match size {
-            Some(pair) => {
-                self.intrinsic.insert(id, pair);
-            }
-            None => {
-                self.intrinsic.remove(&id);
-            }
+        if let Some(pair) = size {
+            self.intrinsic.insert(id, pair);
+        } else {
+            self.intrinsic.remove(&id);
         }
         if let Some(key) = key {
             self.refresh_leaf(id, key);
+        } else if kind == LayoutKind::Image {
+            self.mark_button_dirty(id);
         }
         Ok(())
     }
@@ -842,12 +854,13 @@ impl super::CoreLayoutDriver {
     ) -> Result<(), CoreFault> {
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
         let fixed_text = self.is_fixed_text(meta, &changed, had_runs);
-        let leaf = if !meta.is_caption && self.uses_measured_leaf(meta.kind) && !fixed_text {
-            let key = meta.key.ok_or(CoreFault::StaleSlot)?;
-            Some((key, self.make_leaf(id, meta.kind, &meta.style, &changed)))
-        } else {
-            None
-        };
+        let leaf =
+            if !meta.is_caption && self.uses_measured_leaf(meta.kind, &meta.style) && !fixed_text {
+                let key = meta.key.ok_or(CoreFault::StaleSlot)?;
+                Some((key, self.make_leaf(id, meta.kind, &meta.style, &changed)))
+            } else {
+                None
+            };
         if meta.is_caption {
             self.mark_button_dirty(id);
         }
@@ -875,7 +888,10 @@ impl super::CoreLayoutDriver {
             let Some(meta) = self.nodes.find(&super::slot_key(slot)) else {
                 continue;
             };
-            if !meta.leaf_stale || meta.is_caption || !self.uses_measured_leaf(meta.kind) {
+            if !meta.leaf_stale
+                || meta.is_caption
+                || !self.uses_measured_leaf(meta.kind, &meta.style)
+            {
                 continue;
             }
             self.refresh_leaf(slot, child);
@@ -1341,7 +1357,7 @@ mod tests {
             inputs.native_button_sizing = enabled;
             let mut s = inputs.session();
             s.set_layout_driver(Some(crate::driver_all_without_inline()));
-            let (button, caption) = s
+            let (button, caption, symbol) = s
                 .turn(|t| {
                     let root = t.layout_node(
                         "",
@@ -1365,17 +1381,71 @@ mod tests {
                         holder = child(holder, LayoutKind::Container, "")?;
                     }
                     let caption = child(holder, LayoutKind::Text, "Save Changes to Workspace")?;
-                    Ok((button, caption))
+                    let symbol = child(holder, LayoutKind::Image, "")?;
+                    // An unmeasured sibling must not erase the consuming cell's size.
+                    child(holder, LayoutKind::Image, "")?;
+                    Ok((button, caption, symbol))
                 })
                 .unwrap();
             let before = s.layout_output(button).unwrap().rect.width;
             s.turn(|t| t.set_text(caption, "OK")).unwrap();
-            (before, s.layout_output(button).unwrap().rect.width)
+            let short = s.layout_output(button).unwrap().rect.width;
+            s.turn(|t| t.set_intrinsic_size(symbol, Some((122., 46.))))
+                .unwrap();
+            let face = s.layout_output(button).unwrap().rect;
+            if enabled {
+                assert_eq!((face.width, face.height), (122 * 64, 46 * 64));
+            } else {
+                assert_eq!(face.width, short);
+            }
+            s.turn(|t| t.set_intrinsic_size(symbol, None)).unwrap();
+            assert_eq!(s.layout_output(button).unwrap().rect.width, short);
+            (before, short)
         };
         assert_eq!(widths(false, 0), (64 * 64, 64 * 64));
         let (long, short) = widths(true, 0);
         assert!(long > 160 * 64 && short < long, "{long} -> {short}");
         assert_eq!(widths(true, 63), (long, short));
+
+        // A symbol alone has the same shrink limit as a titled face.
+        for (available, expected) in [(200, 122), (88, 88), (40, 64)] {
+            let mut inputs = SessionInputs::from(1);
+            inputs.native_button_sizing = true;
+            let mut s = inputs.session();
+            s.set_layout_driver(Some(crate::driver_all_without_inline()));
+            let button = s
+                .turn(|t| {
+                    let root = t.layout_node(
+                        "",
+                        None,
+                        LayoutKind::Container,
+                        Constraints::new(available * 64, 200 * 64),
+                        row_site.clone(),
+                    )?;
+                    let button = t.layout_node(
+                        "",
+                        Some(root),
+                        LayoutKind::Button,
+                        Constraints::default(),
+                        StyleSite::default(),
+                    )?;
+                    let symbol = t.layout_node(
+                        "",
+                        Some(button),
+                        LayoutKind::Image,
+                        Constraints::default(),
+                        StyleSite::default(),
+                    )?;
+                    t.set_intrinsic_size(symbol, Some((122., 46.)))?;
+                    Ok(button)
+                })
+                .unwrap();
+            assert_eq!(
+                s.layout_output(button).unwrap().rect.width,
+                expected * 64,
+                "row {available}"
+            );
+        }
     }
 
     #[test]

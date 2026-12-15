@@ -51,6 +51,11 @@ pub(super) struct Selected {
     worlds: bool,
     gestures: bool,
     ibex_carrier: bool,
+    worker_haptics: bool,
+    pub(super) clipboard_writer: bool,
+    pub(super) bar_menus: bool,
+    pub(super) date_picker: bool,
+    select_control: bool,
     links: Option<String>,
 }
 
@@ -168,6 +173,11 @@ impl Selected {
             worlds: false,
             gestures: false,
             ibex_carrier: false,
+            worker_haptics: false,
+            clipboard_writer: false,
+            bar_menus: false,
+            date_picker: false,
+            select_control: false,
             links: None,
         }
     }
@@ -180,6 +190,26 @@ impl Selected {
     /// Whether the product selects the Tier-2 inline text stack (`LLP 1186.003` D4).
     pub(super) fn is_tier2(&self) -> bool {
         self.own == Some(Own::Tier2)
+    }
+
+    pub(super) fn select_clipboard_writer(
+        &mut self,
+        plan: &exact_plan::Plan,
+        manifest: &serde_json::Value,
+        standalone: bool,
+    ) -> std::result::Result<(), String> {
+        if !super::clipboard::select(plan, manifest, standalone)? {
+            return Ok(());
+        }
+        match self.own {
+            None => self.own = Some(Own::Core),
+            Some(Own::Core | Own::Tier2) => {}
+            Some(Own::Seed | Own::DynamicCore) => {
+                return Err("copyText requires a per-app core or Tier-2 UIKit archive".into());
+            }
+        }
+        self.clipboard_writer = true;
+        Ok(())
     }
 
     /// Auto-promotes an ordinary or core product to Tier-2 inline text (`LLP 1186.003` D1)
@@ -283,6 +313,19 @@ impl Selected {
         self.own == Some(Own::DynamicCore)
     }
 
+    pub(super) fn select_haptic_commands(
+        &mut self,
+        plan: &exact_plan::Plan,
+        hooks: &swift_hooks::SwiftHooks,
+    ) -> bool {
+        let needed = exact_core_plan::haptic_commands_required(plan)
+            || self.is_dynamic_core()
+            || hooks.resident
+            || hooks.delivery != swift_hooks::DeliveryHooks::None;
+        self.worker_haptics = hooks.worker_engine && needed;
+        needed
+    }
+
     /// What names the product apart from the default one; nothing for the default.
     pub(super) fn suffix(&self) -> &'static str {
         self.own.map_or("", |own| own.suffix(self.observed))
@@ -309,7 +352,8 @@ impl Selected {
         }
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
-            let emitted = exact_core_link::emit_native(
+            self.select_control = exact_core_link::plan_uses_select(plan);
+            let emitted = crate::admit::ios_links(
                 plan,
                 images,
                 self.is_tier2(),
@@ -387,8 +431,14 @@ impl Selected {
             literal_colours: false,
             debug_info: false,
             appkit_host: false,
+            mac_reader: false,
             host_requires_std,
             ibex_carrier: self.ibex_carrier,
+            worker_haptics: self.worker_haptics,
+            clipboard_writer: self.clipboard_writer,
+            bar_menus: self.bar_menus,
+            date_picker: self.date_picker,
+            select_control: self.select_control,
             mac_store: None,
             mac_store_sources: Vec::new(),
         }
@@ -544,12 +594,9 @@ fn recipe_with_options(
     core_archive_recipe(directory, &plan, links).unwrap()
 }
 
-fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>) -> Vec<String> {
-    let target = &plan.target;
-    let catalogue = &plan.catalogue;
-    let piece = plan.piece.as_str();
+fn core_archive_args(directory: &str, target: &str, piece: &str) -> Vec<String> {
     let (package, _) = package_for(piece).expect("admitted core product piece");
-    let mut args = strings(&[
+    strings(&[
         "rustc",
         "--locked",
         "--offline",
@@ -565,8 +612,15 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         "--target-dir",
         directory,
         "--config",
-        "toolchain/device/release.toml",
-    ]);
+        catalogue::RELEASE_CONFIG,
+    ])
+}
+
+fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>) -> Vec<String> {
+    let target = &plan.target;
+    let catalogue = &plan.catalogue;
+    let piece = plan.piece.as_str();
+    let mut args = core_archive_args(directory, target, piece);
     let mut features = Vec::new();
     if plan.tier2 {
         let name = if plan.tier2_stress_lab {
@@ -594,6 +648,19 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             "exact-apple-session/ibex-carrier".to_owned()
         });
     }
+    if plan.clipboard_writer {
+        features.push(
+            if matches!(piece, "session" | "inputs" | "shown") {
+                "clipboard-writer"
+            } else {
+                "exact-apple-session/clipboard-writer"
+            }
+            .to_owned(),
+        );
+    }
+    if plan.worker_haptics {
+        features.push("worker-haptics".to_owned());
+    }
     if !features.is_empty() {
         args.push("--features".into());
         args.push(features.join(","));
@@ -605,35 +672,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             "--remap-path-prefix=/rustc/=/rustc/",
         ]);
     }
-    let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
-    let is_vectors = base_catalogue.starts_with("rust-vectors");
-    if is_vectors {
-        flags.extend(["--cfg", "exact_vectors"]);
-    }
-    match base_catalogue {
-        "rust-admission" | "rust-vectors-admission" => flags.extend([
-            "--cfg",
-            "exact_typography",
-            "--cfg",
-            "exact_native",
-            "--cfg",
-            "exact_scene_admission",
-        ]),
-        "rust-native" | "rust-vectors-native" => {
-            flags.extend(["--cfg", "exact_typography", "--cfg", "exact_native"])
-        }
-        "rust-typography" | "rust-vectors-typography" => {
-            flags.extend(["--cfg", "exact_typography"])
-        }
-        _ if plan.images => flags.extend(["--cfg", "exact_typography"]),
-        _ => {}
-    }
-    if plan.images {
-        flags.extend(["--cfg", "exact_canvas_images"]);
-        if is_vectors {
-            flags.extend(["--cfg", "exact_vector_images"]);
-        }
-    }
+    catalogue_flags(&mut flags, catalogue, plan.images);
     if plan.worlds {
         flags.extend(["--cfg", "exact_apple_world"]);
     }
@@ -642,6 +681,15 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     }
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
+        if plan.select_control {
+            flags.extend(["--cfg", "exact_select_control"]);
+        }
+        if plan.bar_menus {
+            flags.extend(["--cfg", "exact_bar_menus"]);
+        }
+        if plan.date_picker {
+            flags.extend(["--cfg", "exact_date_input"]);
+        }
         if plan.uses_no_std() {
             flags.extend(["--cfg", NO_STD]);
         }
@@ -650,43 +698,22 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         args.push("--config".into());
         args.push(format!("env.EXACT_CORE_LINKS={links:?}"));
     }
-    if !flags.is_empty() {
-        let joined = flags
-            .iter()
-            .map(|flag| format!("'{flag}'"))
-            .collect::<Vec<_>>()
-            .join(",");
-        args.push("--config".into());
-        args.push(format!("build.rustflags=[{joined}]"));
-    }
+    push_rustflags(&mut args, &flags);
     args
 }
 
 /// Cargo's arguments for the stampable `dev-device` dynamic-core archive (LLP 1242 D2.2):
 /// isolated in `rust-core-dynamic` with `exact_core_dynamic` so per-app core products never
 /// depend on `exact-core-link`, `exact-runner`, or `exact-kernel` (P9).
-fn dynamic_recipe(directory: &str, target: &str, catalogue: &str, piece: &str) -> Vec<String> {
-    let (package, _) = package_for(piece).expect("admitted core product piece");
-    let mut args = strings(&[
-        "rustc",
-        "--locked",
-        "--offline",
-        "--message-format=json-render-diagnostics",
-        "-p",
-        package,
-        "--release",
-        "--lib",
-        "--target",
-        target,
-        "--crate-type",
-        "staticlib",
-        "--target-dir",
-        directory,
-        "--config",
-        "toolchain/device/release.toml",
-        "--config",
-        "profile.release.panic=\"abort\"",
-    ]);
+fn dynamic_recipe(
+    directory: &str,
+    target: &str,
+    catalogue: &str,
+    piece: &str,
+    extra_cfgs: &[&str],
+) -> Vec<String> {
+    let mut args = core_archive_args(directory, target, piece);
+    args.extend(strings(&["--config", "profile.release.panic=\"abort\""]));
     let mut flags = vec![
         "--remap-path-prefix=.=exact3",
         "--remap-path-prefix=/rustc/=/rustc/",
@@ -694,21 +721,19 @@ fn dynamic_recipe(directory: &str, target: &str, catalogue: &str, piece: &str) -
         SELECTS,
         "--cfg",
         DYNAMIC,
+        "--cfg",
+        "exact_bar_menus",
+        "--cfg",
+        "exact_date_input",
     ];
-    let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
-    if base_catalogue == "rust-typography" {
-        flags.extend(["--cfg", "exact_typography"]);
+    if !extra_cfgs.contains(&"exact_host_appkit") {
+        flags.extend(["--cfg", "exact_select_control"]);
     }
-    if catalogue.ends_with("-images") {
-        flags.extend(["--cfg", "exact_canvas_images"]);
+    catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
+    for &cfg in extra_cfgs {
+        flags.extend(["--cfg", cfg]);
     }
-    let joined = flags
-        .iter()
-        .map(|flag| format!("'{flag}'"))
-        .collect::<Vec<_>>()
-        .join(",");
-    args.push("--config".into());
-    args.push(format!("build.rustflags=[{joined}]"));
+    push_rustflags(&mut args, &flags);
     args
 }
 
@@ -720,7 +745,7 @@ fn dynamic_archive(
     let (_, library) = admit(options.development, catalogue, piece)?;
     let dir = out.join(DYNAMIC_DIRECTORY);
     let target = catalogue::target(options.simulator);
-    let mut args = dynamic_recipe(archive_path(&dir)?, target, catalogue, piece);
+    let mut args = dynamic_recipe(archive_path(&dir)?, target, catalogue, piece, &[]);
     let cargo = catalogue::device_cargo(&root(), &dir, &mut args)?;
     let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
     artifact_archive(&messages, library)
@@ -750,15 +775,14 @@ pub(super) fn command(
     out: &Path,
     options: Options,
     selected: (&str, &str),
-    links: &Option<String>,
+    product: &Selected,
 ) -> Result<(std::process::Command, Vec<String>)> {
-    let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
-    let plan = own.ios_plan(
+    let plan = product.ios_plan(
         options.development,
         (selected.0, catalogue::target(options.simulator), selected.1),
         false,
     );
-    archive_command(out, &plan, links.as_deref())
+    archive_command(out, &plan, product.links.as_deref())
 }
 
 /// Shared single-archive Apple Core-product recipe plan (`LLP 1252` D1.2, `P11`).
@@ -780,9 +804,16 @@ pub struct CoreArchivePlan {
     pub debug_info: bool,
     /// Enable `Host::Appkit` snapshot validation in `apple/src/snapshot.rs` (`LLP 1258.001` D1).
     pub appkit_host: bool,
+    /// A virtualized AppKit list presents a local WebKit document on the worker.
+    pub mac_reader: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
     pub host_requires_std: bool,
     pub ibex_carrier: bool,
+    pub worker_haptics: bool,
+    pub clipboard_writer: bool,
+    pub bar_menus: bool,
+    pub date_picker: bool,
+    pub select_control: bool,
     pub mac_store: Option<PathBuf>,
     /// Names of app calls routed to the native store.
     pub mac_store_sources: Vec<String>,
@@ -799,6 +830,7 @@ impl CoreArchivePlan {
             && !self.tier2
             && !self.gestures
             && !self.ibex_carrier
+            && !self.clipboard_writer
             && self.mac_store.is_none()
             && self.catalogue == "rust"
             && self.piece == "session"
@@ -827,6 +859,9 @@ pub fn core_archive_recipe(
     }
     if plan.appkit_host {
         extra_cfgs.push("exact_host_appkit");
+        if plan.mac_reader {
+            extra_cfgs.push("exact_mac_reader");
+        }
         // The inputs archive accepts owned replies from either Mac provider.
         if plan.piece == "inputs" && (plan.ibex_carrier || plan.mac_store.is_some()) {
             extra_cfgs.push("exact_mac_calls");
@@ -864,21 +899,11 @@ pub fn build_target_dynamic_core_archive(
     let (_, library) = admit(true, catalogue, piece)?;
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let directory = out.join(DYNAMIC_DIRECTORY);
-    let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece);
-    let appkit = if target.ends_with("-darwin") {
-        ",'--cfg','exact_host_appkit'"
-    } else {
-        ""
-    };
-    if let Some(last) = args
-        .last_mut()
-        .filter(|a| a.starts_with("build.rustflags=["))
-    {
-        let trimmed = last.trim_end_matches(']');
-        *last = format!(
-            "{trimmed},'--cfg','exact_vectors','--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission','--cfg','exact_canvas_images','--cfg','exact_vector_images','--cfg','exact_no_scene_colours'{appkit}]"
-        );
+    let mut cfgs = vec!["exact_no_scene_colours"];
+    if target.ends_with("-darwin") {
+        cfgs.push("exact_host_appkit");
     }
+    let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece, &cfgs);
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
     if let Some(deploy) = deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);

@@ -133,6 +133,33 @@ pub(crate) fn seen(plan: &Plan, row: &exact_plan::ResourcesRow, decode: String) 
     }
 }
 
+const RAW_REPLY: &str = "/*account.reply.raw*/";
+
+/// Account validation needs the original reply even when decoding retains numeric rows.
+pub(crate) fn reply_fields(plan: &Plan, template: &str) -> Result<String, String> {
+    let raw = if declared(plan) { ",raw:parsed" } else { "" };
+    crate::active::events::replace_once(template, RAW_REPLY, raw)
+}
+
+fn account_script(paginated: bool) -> Result<String, String> {
+    let template = include_str!("auth.js");
+    if !paginated {
+        return Ok(template.to_owned());
+    }
+    // An account switch can reopen the same query in this turn. Close it
+    // first so a forced refresh cannot preserve the previous login's pages.
+    let script = crate::active::events::replace_once(
+        template,
+        "resources.map(row=>row.value)",
+        "resources.map(row=>row.pageLimit?null:row.value)",
+    )?;
+    crate::active::events::replace_once(
+        &script,
+        "for(const i of accountScoped)Object.assign(",
+        "for(const i of accountScoped)if(resources[i].pageLimit)pageGate(resources[i],i,false);else Object.assign(",
+    )
+}
+
 /// The account runtime for `plan`'s page, and the edits of the request runtime it needs:
 /// credentials sent to the page's own origin, a GET's cache chosen by its request, and each
 /// accepted delivery handed to the account runtime with the answer it decoded. Every edit
@@ -162,7 +189,7 @@ pub(crate) fn runtime(
         found.map_or("-1".into(), |i| i.to_string())
     };
     let rows = indices("exactAccount");
-    let mut script = include_str!("auth.js").to_owned();
+    let mut script = account_script(!plan.resource_pages.is_empty())?;
     if plan.resources.iter().any(|r| r.gate.len > 1) {
         for (from, to) in [
             (
@@ -200,10 +227,6 @@ pub(crate) fn runtime(
         (
             "options.cache=forced?'reload':'default';",
             "options.cache=request.cache||(forced?'reload':'default');",
-        ),
-        (
-            "try{return {value:row.decode(parsed)};}",
-            "try{return {value:row.decode(parsed),raw:parsed};}",
         ),
         (
             "if(success)row.value=answer.value;",

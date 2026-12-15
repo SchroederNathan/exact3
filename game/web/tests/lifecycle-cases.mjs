@@ -4,7 +4,7 @@ export const deferred = () => { let resolve, reject; const promise = new Promise
 export const turns = async () => { for (let i = 0; i < 96; i++) await Promise.resolve(); };
 export const settled = async promise => { let done = false, error; promise.then(() => { done = true; }, e => { done = true; error = e; }); await turns(); check(done, 'operation must settle without its retired dependency'); if (error) throw error; };
 export const compile = (source, env, name) => new Function('env', `with(env) { ${source.replace(/^import .*;$/gm, '').replaceAll('export ', '').replaceAll('import.meta.url', "'https://example.test/worker.mjs'")}\nreturn ${name}; }`)(env);
-const flags = { LOOKS: false, SOUND: false, ASSETS: false, MARKS: false, BRIDGE: false, EMBED: false, GAMEPAD: false, OS_TEXT: false };
+const flags = { LOOKS: false, FRAME_RATE: false, SOUND: false, ASSETS: false, MARKS: false, BRIDGE: false, EMBED: false, GAMEPAD: false, OS_TEXT: false };
 const record = (type, data) => ({ type, ...data });
 
 export async function pageHost(source, options = {}) {
@@ -19,9 +19,9 @@ export async function pageHost(source, options = {}) {
       messages.push(data);
       if (dead) return;
       const reply = () => { if (data.type === 'stop') stops++; this.onmessage({ data: record('reply', { id: data.id, result: data.type === 'start' ? options.started ?? {} : {}, error: options.refuse && data.type === 'resize' ? `E0106: invalid size ${data.facts.width}; fix: use at most 8192 pixels` : '' }) }); };
-      if ((data.type === 'resize' && options.delay) || (data.type === 'start' && options.delayStart)) replies.push(reply); else queueMicrotask(reply);
+      if (options.hold?.includes(data.type) || (data.type === 'resize' && options.delay) || (data.type === 'start' && options.delayStart)) replies.push(reply); else queueMicrotask(reply);
     }
-    terminate() { dead = true; }
+    terminate() { dead = true; options.onTerminate?.(); }
   }
   const env = { ...flags, ...options.flags, ...options.env, Worker, record, actions: ['move'], messagesIn: { commands: 'Str' }, publications: {}, publication: () => ({ convert: value => value }), encode: () => { options.encoded?.(); return []; }, encodedSize: () => 1, devicePixelRatio: 1, console: { error: e => { errors.push(String(e)); sinks.push('console'); } },
     ResizeObserver: class { constructor(fn) { observer = fn; } observe() {} disconnect() { callbacks.push('disconnect'); } },
@@ -69,6 +69,7 @@ export function gameWorker(source, options = {}) {
   }); } });
   const device = {
     generation: () => { if (freed) throw Error('released device'); return generation; }, capabilities: () => 0, lost: () => loss.promise,
+    prewarm() {},
     hold() {}, attach: async () => { if (options.earlyLoss) { options.earlyLoss = false; dead = true; loss.resolve(); } }, resize: async () => {},
     submit_bytes() { submits++; uploads++; uploaded = true; if (delayed) waiting = begin('upload'); },
     free() { raw.destroy(); }, pending: () => !!waiting || dead,

@@ -2,7 +2,7 @@ import {afterAll, beforeAll, expect, test} from 'bun:test';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {brotliCompressSync, constants} from 'node:zlib';
-import {join, resolve} from 'node:path';
+import {basename, join, resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
 import attributes from './fixtures/idref-attributes.json';
@@ -67,7 +67,7 @@ async function evaluate(expression) {
 }
 
 async function open(out, {path = '/', cold = false, ready = 'true'} = {}) {
-  const address = `http://${out.split('/').at(-1)}.localhost:${server.port}${path}${cold ? '?cold' : ''}`;
+  const address = `http://${basename(out)}.localhost:${server.port}${path}${cold ? '?cold' : ''}`;
   await send('Page.navigate', {url:address});
   await fixtureReady({evaluate}, address,
     `location.href===${JSON.stringify(address)}&&document.readyState==='complete'&&(${ready})`);
@@ -79,6 +79,47 @@ const active = id => `typeof ${query(id)}?.onclick === 'function'`;
 const sizes = bytes => [bytes.length, brotliCompressSync(bytes, {params:{
   [constants.BROTLI_PARAM_QUALITY]:11, [constants.BROTLI_PARAM_LGWIN]:22,
 }}).length];
+
+test('reused routed components bind their own keyed values and indices', async () => {
+  const source = `routes nav:
+  tab today "/":
+    other "/other"
+  tab diary "/diary"
+component App:
+  state flipped = false
+  action flip:
+    flipped = !flipped
+  view:
+    column:
+      button "Flip" press=flip testId="flip"
+      Chart(bars=(flipped ? [3, 2, 1] : [1, 2, 3]))
+      Chart(bars=[4, 5, 6])
+
+component Chart(bars: number[]):
+  view:
+    column:
+      for v, i in bars key=i:
+        column:
+          text \`\${i}=\${v}\` testId="chart-row"
+          for multiplier, j in [1, 2] key=j:
+            text \`\${i}.\${j}=\${v * multiplier}\` testId="nested-row"
+`;
+  for (const mode of modes) {
+    const out = accepted(await publish(mode, source));
+    await open(out, {ready: `!!${query('flip')}`});
+    const selector = `document.querySelectorAll('[data-testid="chart-row"]')`;
+    const values = () => evaluate(`Array.from(${selector}, node => node.textContent)`);
+    expect(await values()).toEqual(['0=1', '1=2', '2=3', '0=4', '1=5', '2=6']);
+    await evaluate(`window.chartRows = Array.from(${selector}); true`);
+    await click('flip');
+    expect(await values()).toEqual(['0=3', '1=2', '2=1', '0=4', '1=5', '2=6']);
+    expect(await evaluate(`Array.from(document.querySelectorAll('[data-testid="nested-row"]'), node => node.textContent)`)).toEqual([
+      '0.0=3', '0.1=6', '1.0=2', '1.1=4', '2.0=1', '2.1=2',
+      '0.0=4', '0.1=8', '1.0=5', '1.1=10', '2.0=6', '2.1=12',
+    ]);
+    expect(await evaluate(`Array.from(${selector}).every((node, index) => node === chartRows[index])`)).toBe(true);
+  }
+});
 
 const panes = ['one', 'two', 'three', 'four'];
 function paneApp({route = true, alert = true, prefixes = panes, reference = '\`${prefix}-confirmation\`'} = {}) {
@@ -139,7 +180,7 @@ test('each routed pane opens and closes its own dialog and clears its own draft'
     const out = accepted(await publish(mode, paneApp({alert:false})));
     await open(out, {cold:true, path:'/other'});
     expect(await relations()).toEqual(expected);
-    await open(out, {ready:active('other')});
+    await open(out, {ready: `!!${query('other')}`});
     await click('other');
     await fixtureReady({evaluate}, 'other route',
       `location.pathname==='/other'&&${query('route')}?.textContent==='other'`);
@@ -455,3 +496,61 @@ component App:
     expect(sheets(untouched)).toEqual(sheets(read(without,'other/index.html')));
   }
 }, 90000);
+
+test('a fixed manifest sets the document scheme before any script runs', async () => {
+  const plain = 'component App:\n  view:\n    text "Hi"\n';
+  const hover = `style B:
+  color="#ffffff"
+  :hover:
+    color="#ff0000"
+
+component App:
+  view:
+    view style=B:
+      text "Hi"
+`;
+  for (const mode of modes) {
+    for (const [scheme, opposite] of [['dark','light'],['light','dark']]) {
+      await send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:opposite}]});
+      const controls = `component App:
+  view:
+    column color="light-dark(#000000, #ffffff)":
+      input aria-label="Name" testId="field"
+      text "Override" color-scheme="${opposite}" testId="override"
+`;
+      for (const source of [plain, hover, controls]) {
+        const out = accepted(await publish(mode, source, scheme));
+        expect(readFileSync(join(out, 'index.html'), 'utf8')).toContain(`html{color-scheme:${scheme}}`);
+        await open(out);
+        expect(await evaluate('getComputedStyle(document.documentElement).colorScheme')).toBe(scheme);
+        if (source === controls) {
+          expect(await evaluate(`getComputedStyle(${query('field')}).colorScheme`)).toBe(scheme);
+          expect(await evaluate(`getComputedStyle(${query('override')}).colorScheme`)).toBe(opposite);
+        }
+      }
+    }
+    await open(accepted(await publish(mode, plain)));
+    expect(await evaluate('getComputedStyle(document.documentElement).colorScheme')).toBe('normal');
+  }
+}, 60000);
+
+test('a live width choice wraps at fit-content and expands at max-content', async () => {
+  const source = `component App:
+  state wrap = true
+  action flip:
+    wrap = !wrap
+  view:
+    column width=120:
+      view width=(wrap ? "fit-content" : "max-content") testId="label":
+        text "A name that wraps across several words"
+      button "Toggle" press=flip testId="flip"
+`;
+  const out = accepted(await publish('release', source));
+  await open(out, {ready:active('flip')});
+  const width = () => evaluate(`${query('label')}.getBoundingClientRect().width`);
+  expect(await width()).toBe(120);
+  await click('flip');
+  expect(await width()).toBeGreaterThan(120);
+  await click('flip');
+  expect(await width()).toBe(120);
+});

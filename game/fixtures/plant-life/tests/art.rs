@@ -42,15 +42,19 @@ fn the_art_table_is_the_one_the_balance_and_the_look_read() {
         .filter(|l| l.contains("\"id\""))
         .collect();
     assert_eq!(rows.len(), KINDS);
+    let mut groups = art::groups().into_iter();
+    assert_eq!(groups.next().as_deref(), Some("start"));
     for (kind, row) in rows.iter().enumerate() {
         let c = crop(kind as u8);
         assert!(row.contains(&format!("\"id\": \"{}\"", c.id)), "{row}");
         assert_eq!(art::IDS[kind], c.id);
+        assert_eq!(groups.next().unwrap(), format!("crop-{}", c.id));
         assert_eq!(number(row, "height"), c.height, "{}'s height", c.id);
         let (fruit, size) = look::FRUIT_ART[kind];
         assert_eq!(colour(row, "fruit"), fruit, "{}'s fruit", c.id);
         assert_eq!(number(row, "fruit_size"), size, "{}'s fruit size", c.id);
     }
+    assert_eq!(groups.next(), None);
 }
 
 #[test]
@@ -136,9 +140,9 @@ fn native_startup_uses_one_store_of_selected_records() {
     let bake = support::art::generate(None, dir);
     let wire = build_dual_family_bundle(&bake).unwrap().encode().unwrap();
     let bundle = AssetBundle::decode(&wire).unwrap();
-    // Leave about 2 MiB above the measured cost of each family (LLP 1226.001 D3).
+    // Allow startup but refuse a second copy of the selected records (LLP 1226.001 D3).
     for (caps, limit) in [
-        (Capabilities::TEXTURE_COMPRESSION_ASTC, 21 << 20),
+        (Capabilities::TEXTURE_COMPRESSION_ASTC, 19 << 20),
         (Capabilities::default(), 26 << 20),
     ] {
         let family = bundle.select(caps).unwrap();
@@ -448,11 +452,11 @@ fn stand_ins(seeded: Seeded) -> Result<(), String> {
     let b = baked();
     let c = exact_game_asset::Catalogue::read(&b.catalogue).unwrap();
     let carrot = data::fnv1a(b"crop-carrot");
-    let late: Vec<u64> = (0..c.len())
+    let group = (0..c.len())
         .filter_map(|i| c.entry(i))
-        .filter(|e| e.group == carrot)
-        .map(|e| e.digest)
-        .collect();
+        .filter(|e| e.group == carrot);
+    let first = group.clone().next().unwrap().handle;
+    let late: Vec<u64> = group.map(|e| e.digest).collect();
     let mut r = Renderer::new(Default::default(), 1, 1);
     host::producers(&mut r);
     let shelf = exact_game_asset::Shelf::default();
@@ -460,6 +464,7 @@ fn stand_ins(seeded: Seeded) -> Result<(), String> {
     for (digest, bytes) in b.records.iter().filter(|r| !late.contains(&r.0)) {
         models.record(*digest, bytes.clone()).unwrap();
     }
+    assert_eq!(models.missing(), Some(first));
     assert!(
         !models.step(&mut r, u32::MAX).unwrap(),
         "the carrot's group waits"
@@ -494,6 +499,7 @@ fn stand_ins(seeded: Seeded) -> Result<(), String> {
     for (digest, bytes) in b.records.iter().filter(|r| late.contains(&r.0)) {
         models.record(*digest, bytes.clone()).unwrap();
     }
+    assert_eq!(models.missing(), None);
     while !models.step(&mut r, u32::MAX).unwrap() {}
     r.advance(&mut sim, &mut [&mut view], 1, &settings);
     let arrived = crops_drawn(&r.report(&sim, &view, 1.0), &c, &owners);

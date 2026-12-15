@@ -213,8 +213,8 @@ pub fn expand_file(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
             continue;
         }
         let mut cx = Cx {
-            actions: &c.actions,
-            component: Some(c),
+            actions: by_name(&c.actions),
+            local: true,
             records: &records,
             writes: &writes,
             tags: ('s', 'v'),
@@ -259,8 +259,8 @@ pub(super) fn resolve(
         .map(|(span, _)| *span)
         .collect();
     let mut cx = Cx {
-        actions: &originals,
-        component: None,
+        actions: by_name(&originals),
+        local: false,
         records,
         writes: &writes,
         tags: ('t', 'u'),
@@ -294,7 +294,8 @@ pub(super) fn resolve(
 pub fn hygiene(actions: &mut [Action], records: &BTreeSet<String>) {
     let mut fresh = 0;
     for action in actions.iter_mut() {
-        if !any_call(&action.body, &|s| matches!(s, Stmt::Call { .. })) {
+        let (locals, calls) = name_counts(&action.body);
+        if calls == 0 {
             continue;
         }
         fresh += 1;
@@ -305,269 +306,155 @@ pub fn hygiene(actions: &mut [Action], records: &BTreeSet<String>) {
             map.insert(p.name.clone(), Expr::Ident(renamed.clone(), p.span));
             p.name = renamed;
         }
-        let body = subst_stmts(
-            &action.body,
-            &mut Subst::values(&map, records),
-            &BTreeMap::new(),
-        );
-        action.body = apart(&body, 'b', records, &mut fresh);
-        fresh += drawn(&action.body);
+        if !map.is_empty() {
+            action.body = subst_stmts(
+                &action.body,
+                &mut Subst::values(&map, records),
+                &BTreeMap::new(),
+            );
+        }
+        if locals != 0 {
+            apart(&mut action.body, 'b', records, &mut fresh, BTreeMap::new());
+        }
+        fresh += calls;
     }
 }
 
-/// The names LLP 1017 §11's resolver drew for the calls in `body`: one for
-/// each call's parameters, one for each binder of its body, and its own
-/// calls' in turn.
-fn drawn(body: &[Stmt]) -> u32 {
-    fn binders(body: &[Stmt]) -> u32 {
-        body.iter()
-            .map(|s| match s {
-                Stmt::Let { .. } => 1,
+/// Count the caller's local bindings and the names its calls draw (LLP 1017 §11).
+/// Even a caller with nothing to rename advances the counter for later actions.
+fn name_counts(body: &[Stmt]) -> (u32, u32) {
+    let (mut locals, mut calls) = (0, 0);
+    let mut stack: Vec<(&[Stmt], bool)> = Vec::new();
+    let mut next = Some((body, false));
+    while let Some((block, nested)) = next {
+        for stmt in block {
+            let names = if nested { &mut calls } else { &mut locals };
+            match stmt {
+                Stmt::Let { .. } => *names += 1,
                 Stmt::If {
                     then, otherwise, ..
-                } => binders(then) + binders(otherwise),
-                Stmt::Match { some, none, .. } => 1 + binders(&some.1) + binders(none),
-                Stmt::MatchArms { arms, .. } => arms
-                    .iter()
-                    .map(|arm| arm.pattern.bindings().len() as u32 + binders(&arm.body))
-                    .sum(),
-                _ => 0,
-            })
-            .sum()
-    }
-    body.iter()
-        .map(|s| match s {
-            Stmt::If {
-                then, otherwise, ..
-            } => drawn(then) + drawn(otherwise),
-            Stmt::Match { some, none, .. } => drawn(&some.1) + drawn(none),
-            Stmt::MatchArms { arms, .. } => arms.iter().map(|arm| drawn(&arm.body)).sum(),
-            Stmt::Call { args, body, .. } => {
-                let own = &body[args.len().min(body.len())..];
-                1 + binders(own) + drawn(own)
+                } => {
+                    stack.push((then, nested));
+                    stack.push((otherwise, nested));
+                }
+                Stmt::Match { some, none, .. } => {
+                    *names += 1;
+                    stack.push((&some.1, nested));
+                    stack.push((none, nested));
+                }
+                Stmt::MatchArms { arms, .. } => {
+                    for arm in arms {
+                        *names += arm.pattern.bindings().len() as u32;
+                        stack.push((&arm.body, nested));
+                    }
+                }
+                Stmt::Call { args, body, .. } => {
+                    // One name for the call's parameters. Skip their leading `let`s.
+                    calls += 1;
+                    stack.push((&body[args.len().min(body.len())..], true));
+                }
+                _ => {}
             }
-            _ => 0,
-        })
-        .sum()
+        }
+        next = stack.pop();
+    }
+    (locals, calls)
 }
 
 /// Every `let` and `match` binding in `body` renamed to a name no author
 /// can write, its reads with it; a call's body is its own and is left as it
 /// is, its arguments and parameters' `let`s renamed with the rest.
-fn apart(body: &[Stmt], tag: char, records: &BTreeSet<String>, fresh: &mut u32) -> Vec<Stmt> {
-    apart_with(body, tag, records, fresh, &BTreeMap::new())
-}
-
-fn apart_with(
-    body: &[Stmt],
+fn apart(
+    body: &mut [Stmt],
     tag: char,
     records: &BTreeSet<String>,
     fresh: &mut u32,
-    outer_env: &BTreeMap<String, String>,
-) -> Vec<Stmt> {
-    let mut env = outer_env.clone();
-    let mut out = Vec::with_capacity(body.len());
+    mut env: BTreeMap<String, String>,
+) {
+    fn bind(name: &mut String, tag: char, fresh: &mut u32, env: &mut BTreeMap<String, String>) {
+        *fresh += 1;
+        let renamed = format!("{name}@{tag}{fresh}");
+        let original = std::mem::replace(name, renamed.clone());
+        env.insert(original, renamed);
+    }
+
     for stmt in body {
         let mut subst = Subst::values(&env, records);
-        match stmt {
-            Stmt::Let { name, expr, span } => {
-                let expr = if env.is_empty() {
-                    expr.clone()
-                } else {
-                    subst_expr(expr, &mut subst)
-                };
-                *fresh += 1;
-                let renamed = format!("{name}@{tag}{fresh}");
-                env.insert(name.clone(), renamed.clone());
-                out.push(Stmt::Let {
-                    name: renamed,
-                    expr,
-                    span: *span,
-                });
+        let mut apply = |expr: &mut Expr| {
+            if !env.is_empty() {
+                *expr = subst_expr(expr, &mut subst);
             }
-            Stmt::Assign { target, expr, span } => out.push(Stmt::Assign {
-                target: target.clone(),
-                expr: if env.is_empty() {
-                    expr.clone()
-                } else {
-                    subst_expr(expr, &mut subst)
-                },
-                span: *span,
-            }),
-            Stmt::Command { name, args, span } => out.push(Stmt::Command {
-                name: name.clone(),
-                args: if env.is_empty() {
-                    args.clone()
-                } else {
-                    args.iter().map(|a| subst_expr(a, &mut subst)).collect()
-                },
-                span: *span,
-            }),
-            Stmt::Send {
-                target,
-                source,
-                args,
-                span,
-            } => out.push(Stmt::Send {
-                target: target.clone(),
-                source: source.clone(),
-                args: if env.is_empty() {
-                    args.clone()
-                } else {
-                    args.iter().map(|a| subst_expr(a, &mut subst)).collect()
-                },
-                span: *span,
-            }),
-            Stmt::Refresh { target, span } => out.push(Stmt::Refresh {
-                target: env.get(target).cloned().unwrap_or_else(|| target.clone()),
-                span: *span,
-            }),
+        };
+        match stmt {
+            Stmt::Let { name, expr, .. } => {
+                apply(expr);
+                bind(name, tag, fresh, &mut env);
+            }
+            Stmt::Assign { expr, .. } => apply(expr),
+            Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
+                args.iter_mut().for_each(apply);
+            }
+            Stmt::Refresh { target, .. }
+            | Stmt::More { target, .. }
+            | Stmt::Retry { target, .. } => {
+                if let Some(renamed) = env.get(target) {
+                    target.clone_from(renamed);
+                }
+            }
             Stmt::If {
                 cond,
                 then,
                 otherwise,
-                span,
+                ..
             } => {
-                let cond = if env.is_empty() {
-                    cond.clone()
-                } else {
-                    subst_expr(cond, &mut subst)
-                };
-                out.push(Stmt::If {
-                    cond,
-                    then: apart_with(then, tag, records, fresh, &env),
-                    otherwise: apart_with(otherwise, tag, records, fresh, &env),
-                    span: *span,
-                });
+                apply(cond);
+                apart(then, tag, records, fresh, env.clone());
+                apart(otherwise, tag, records, fresh, env.clone());
             }
             Stmt::Match {
                 subject,
                 some,
                 none,
-                span,
+                ..
             } => {
-                let subject = if env.is_empty() {
-                    subject.clone()
-                } else {
-                    subst_expr(subject, &mut subst)
-                };
-                *fresh += 1;
-                let renamed = format!("{}@{tag}{fresh}", some.0);
+                apply(subject);
                 let mut some_env = env.clone();
-                some_env.insert(some.0.clone(), renamed.clone());
-                let some_body = apart_with(&some.1, tag, records, fresh, &some_env);
-                let none_body = apart_with(none, tag, records, fresh, &env);
-                out.push(Stmt::Match {
-                    subject,
-                    some: (renamed, some_body),
-                    none: none_body,
-                    span: *span,
-                });
+                bind(&mut some.0, tag, fresh, &mut some_env);
+                apart(&mut some.1, tag, records, fresh, some_env);
+                apart(none, tag, records, fresh, env.clone());
             }
             Stmt::MatchArms {
                 subject,
                 outcome,
                 arms,
-                span,
+                ..
             } => {
-                let subject = if env.is_empty() {
-                    subject.clone()
-                } else {
-                    subst_expr(subject, &mut subst)
-                };
-                let outcome = outcome.as_ref().map(|o| {
-                    if env.is_empty() {
-                        o.clone()
-                    } else {
-                        subst_outcome_subject(o, &mut subst)
+                apply(subject);
+                if !env.is_empty() {
+                    if let Some(outcome) = outcome {
+                        *outcome = subst_outcome_subject(outcome, &mut subst);
                     }
-                });
-                let arms = arms
-                    .iter()
-                    .map(|arm| {
-                        let mut arm_env = env.clone();
-                        let pattern = match &arm.pattern {
-                            crate::ast::MatchPattern::Variant {
-                                qualifier,
-                                variant,
-                                bindings,
-                            } => crate::ast::MatchPattern::Variant {
-                                qualifier: qualifier.clone(),
-                                variant: variant.clone(),
-                                bindings: bindings
-                                    .iter()
-                                    .map(|b| {
-                                        if b == "_" {
-                                            b.clone()
-                                        } else {
-                                            *fresh += 1;
-                                            let renamed = format!("{b}@{tag}{fresh}");
-                                            arm_env.insert(b.clone(), renamed.clone());
-                                            renamed
-                                        }
-                                    })
-                                    .collect(),
-                            },
-                            other => other.clone(),
-                        };
-                        crate::ast::StmtMatchArm {
-                            pattern,
-                            body: apart_with(&arm.body, tag, records, fresh, &arm_env),
-                            span: arm.span,
+                }
+                for arm in arms {
+                    let mut arm_env = env.clone();
+                    if let crate::ast::MatchPattern::Variant { bindings, .. } = &mut arm.pattern {
+                        for name in bindings.iter_mut().filter(|name| *name != "_") {
+                            bind(name, tag, fresh, &mut arm_env);
                         }
-                    })
-                    .collect();
-                out.push(Stmt::MatchArms {
-                    subject,
-                    outcome,
-                    arms,
-                    span: *span,
-                });
+                    }
+                    apart(&mut arm.body, tag, records, fresh, arm_env);
+                }
             }
-            Stmt::Call {
-                action,
-                args,
-                body,
-                authored,
-                curried,
-                binding,
-                span,
-            } => {
-                let params = args.len().min(body.len());
-                let inner: Vec<Stmt> = if env.is_empty() {
-                    body.clone()
-                } else {
-                    let mut v: Vec<Stmt> = body[..params]
-                        .iter()
-                        .map(|st| match st {
-                            Stmt::Let { name, expr, span } => Stmt::Let {
-                                name: name.clone(),
-                                expr: subst_expr(expr, &mut subst),
-                                span: *span,
-                            },
-                            other => other.clone(),
-                        })
-                        .collect();
-                    v.extend(body[params..].iter().cloned());
-                    v
-                };
-                out.push(Stmt::Call {
-                    action: action.clone(),
-                    args: if env.is_empty() {
-                        args.clone()
-                    } else {
-                        args.iter().map(|a| subst_expr(a, &mut subst)).collect()
-                    },
-                    body: inner,
-                    authored: *authored,
-                    curried: *curried,
-                    binding: *binding,
-                    span: *span,
-                });
+            Stmt::Call { args, body, .. } => {
+                for param in body.iter_mut().take(args.len()) {
+                    if let Stmt::Let { expr, .. } = param {
+                        apply(expr);
+                    }
+                }
+                args.iter_mut().for_each(apply);
             }
         }
     }
-    out
 }
 
 /// Keep one refusal per place: a cycle met from each action on it is one
@@ -577,13 +464,29 @@ fn dedup(errors: &mut Vec<SyntaxError>) {
     errors.retain(|e| seen.insert((e.span, e.id, e.message.clone())));
 }
 
+#[derive(Clone, Copy)]
+struct Callee<'a> {
+    action: &'a Action,
+    /// The first step on the current path with this name, if any.
+    start: Option<usize>,
+}
+
+/// Keep the first declaration on a duplicate, as the lookup before expansion does.
+fn by_name(actions: &[Action]) -> BTreeMap<&str, Callee<'_>> {
+    let mut named = BTreeMap::new();
+    for action in actions {
+        named.entry(action.name.as_str()).or_insert(Callee {
+            action,
+            start: None,
+        });
+    }
+    named
+}
+
 struct Cx<'a> {
-    /// The actions a call may name: the component's (step 1), or the
-    /// expanded root's (step 2).
-    actions: &'a [Action],
-    /// Step 1's component: a statement naming one of its actions is a call.
-    /// Step 2 expands only the calls lifting marked.
-    component: Option<&'a Component>,
+    actions: BTreeMap<&'a str, Callee<'a>>,
+    /// Step 1 recognizes local calls. Step 2 expands only the calls lifting marked.
+    local: bool,
     records: &'a BTreeSet<String>,
     writes: &'a BTreeSet<Span>,
     /// The letters a callee's parameters and binders are renamed with:
@@ -601,12 +504,33 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    fn calls_local(&self, name: &str) -> bool {
+        self.local && !HOST_COMMANDS.contains(&name) && self.actions.contains_key(name)
+    }
+
     /// `action`'s body with its calls expanded.
     fn action(&mut self, action: &Action) -> Vec<Stmt> {
-        self.path = vec![action.name.clone()];
         self.size = size(&action.body);
         self.over = false;
-        self.block(&action.body)
+        let mut body = action.body.clone();
+        self.expand(&action.name, &mut body);
+        body
+    }
+
+    /// A lifted body can repeat a name. Keep the outermost step for the cycle diagnostic.
+    fn expand(&mut self, name: &str, body: &mut [Stmt]) {
+        let depth = self.path.len();
+        if let Some(callee) = self.actions.get_mut(name) {
+            callee.start.get_or_insert(depth);
+        }
+        self.path.push(name.to_string());
+        self.block(body);
+        self.path.pop();
+        if let Some(callee) = self.actions.get_mut(name) {
+            if callee.start == Some(depth) {
+                callee.start = None;
+            }
+        }
     }
 
     fn refuse(&mut self, id: &'static str, message: String, span: Span) {
@@ -616,94 +540,49 @@ impl Cx<'_> {
     /// A block with every call in it expanded, at every position: a call's
     /// own body too, where step 2 finds the prop calls of a callee of the
     /// same component.
-    fn block(&mut self, body: &[Stmt]) -> Vec<Stmt> {
-        body.iter().map(|s| self.stmt(s)).collect()
-    }
-
-    fn stmt(&mut self, stmt: &Stmt) -> Stmt {
-        match stmt {
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-                span,
-            } => Stmt::If {
-                cond: cond.clone(),
-                then: self.block(then),
-                otherwise: self.block(otherwise),
-                span: *span,
-            },
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                span,
-            } => Stmt::Match {
-                subject: subject.clone(),
-                some: (some.0.clone(), self.block(&some.1)),
-                none: self.block(none),
-                span: *span,
-            },
-            Stmt::MatchArms {
-                subject,
-                outcome,
-                arms,
-                span,
-            } => Stmt::MatchArms {
-                subject: subject.clone(),
-                outcome: outcome.clone(),
-                arms: arms
-                    .iter()
-                    .map(|arm| crate::ast::StmtMatchArm {
-                        pattern: arm.pattern.clone(),
-                        body: self.block(&arm.body),
-                        span: arm.span,
-                    })
-                    .collect(),
-                span: *span,
-            },
-            Stmt::Command { name, args, span }
-                if self.component.is_some_and(|c| calls_own(c, name)) =>
-            {
-                self.call(name, args.clone(), args.len(), None, *span)
-            }
-            Stmt::Call {
-                action,
-                args,
-                authored,
-                binding,
-                span,
-                ..
-            } if action.starts_with(MARK) => self.call(
-                &action[MARK.len()..],
-                args.clone(),
-                *authored,
-                *binding,
-                *span,
-            ),
-            Stmt::Call {
-                action,
-                args,
-                body,
-                authored,
-                curried,
-                binding,
-                span,
-            } if self.component.is_none() => {
-                self.path.push(action.clone());
-                let body = self.block(body);
-                self.path.pop();
-                Stmt::Call {
-                    action: action.clone(),
-                    args: args.clone(),
-                    body,
-                    authored: *authored,
-                    curried: *curried,
-                    binding: *binding,
-                    span: *span,
+    fn block(&mut self, body: &mut [Stmt]) {
+        for stmt in body {
+            match stmt {
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.block(then);
+                    self.block(otherwise);
                 }
+                Stmt::Match { some, none, .. } => {
+                    self.block(&mut some.1);
+                    self.block(none);
+                }
+                Stmt::MatchArms { arms, .. } => {
+                    for arm in arms {
+                        self.block(&mut arm.body);
+                    }
+                }
+                Stmt::Command { name, args, span } if self.calls_local(name) => {
+                    let authored = args.len();
+                    *stmt = self.call(name, std::mem::take(args), authored, None, *span);
+                }
+                Stmt::Call {
+                    action,
+                    args,
+                    authored,
+                    binding,
+                    span,
+                    ..
+                } if action.starts_with(MARK) => {
+                    *stmt = self.call(
+                        &action[MARK.len()..],
+                        std::mem::take(args),
+                        *authored,
+                        *binding,
+                        *span,
+                    );
+                }
+                Stmt::Call { action, body, .. } if !self.local => {
+                    self.expand(action, body);
+                }
+                _ => {}
             }
-            other => other.clone(),
         }
     }
 
@@ -721,10 +600,10 @@ impl Cx<'_> {
         binding: Option<Span>,
         span: Span,
     ) -> Stmt {
-        let actions = self.actions;
-        let callee = actions.iter().find(|a| a.name == target);
+        let callee = self.actions.get(target).copied();
         let captures = callee.map_or(0, |c| {
-            c.params
+            c.action
+                .params
                 .iter()
                 .take_while(|p| p.name.starts_with(CAPTURE))
                 .count()
@@ -757,7 +636,7 @@ impl Cx<'_> {
             if !seen.insert(name) {
                 continue;
             }
-            let Some(action) = self.actions.iter().find(|a| a.name == name) else {
+            let Some(Callee { action, .. }) = self.actions.get(name) else {
                 continue;
             };
             let mut blocks = vec![action.body.as_slice()];
@@ -768,7 +647,7 @@ impl Cx<'_> {
                             if self.writes.contains(span) {
                                 return Some(*span);
                             }
-                            if self.component.is_some_and(|c| calls_own(c, name)) {
+                            if self.calls_local(name) {
                                 pending.push(name);
                             }
                         }
@@ -797,12 +676,16 @@ impl Cx<'_> {
 
     fn body(
         &mut self,
-        callee: Option<&Action>,
+        callee: Option<Callee<'_>>,
         target: &str,
         args: &[Expr],
         span: Span,
     ) -> Vec<Stmt> {
-        let Some(callee) = callee else {
+        let Some(Callee {
+            action: callee,
+            start,
+        }) = callee
+        else {
             self.refuse(
                 "syntax-call-target",
                 format!("`{target}` is not an action"),
@@ -813,7 +696,7 @@ impl Cx<'_> {
         if self.over {
             return Vec::new();
         }
-        if let Some(start) = self.path.iter().position(|p| p == target) {
+        if let Some(start) = start {
             if let Some(write) = self.recursive_write(start) {
                 self.refuse(
                     "syntax-collection-write-cycle",
@@ -849,6 +732,11 @@ impl Cx<'_> {
             return Vec::new();
         }
         self.fresh += 1;
+        if callee.params.is_empty() && name_counts(&callee.body).0 == 0 {
+            let mut body = callee.body.clone();
+            self.expand(target, &mut body);
+            return body;
+        }
         let k = self.fresh;
         let tag = self.tags.0;
         let renamed = |p: &str| format!("{p}@{tag}{k}");
@@ -857,15 +745,19 @@ impl Cx<'_> {
             .iter()
             .map(|p| (p.name.clone(), Expr::Ident(renamed(&p.name), p.span)))
             .collect();
-        let own = subst_stmts(
+        let mut own = subst_stmts(
             &callee.body,
             &mut Subst::values(&map, self.records),
             &BTreeMap::new(),
         );
-        let own = apart(&own, self.tags.1, self.records, &mut self.fresh);
-        self.path.push(target.to_string());
-        let inner = self.block(&own);
-        self.path.pop();
+        apart(
+            &mut own,
+            self.tags.1,
+            self.records,
+            &mut self.fresh,
+            BTreeMap::new(),
+        );
+        self.expand(target, &mut own);
         let mut body: Vec<Stmt> = callee
             .params
             .iter()
@@ -884,7 +776,7 @@ impl Cx<'_> {
                 span,
             })
             .collect();
-        body.extend(inner);
+        body.extend(own);
         body
     }
 }

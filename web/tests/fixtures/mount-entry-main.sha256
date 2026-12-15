@@ -1,12 +1,16 @@
 # Published-site digests for source_state.rs ROOT_ONLY, ROOT_ONLY with a root `for` resource (keyed),
 # and web/tests/auth-cookie (auth), in release (false) and development (true).
+# Resource-only transactions omit mutation queues and their slot lookup in both modes (LLP 1172.011 E10).
+# The keyed fixture records the failed member before the recovery snapshot (LLP 1262 §4).
+# Read-only keyed responses reuse the source name and origin stored with each row.
+# Development metadata includes per-edge style and visibility (LLP 1172.002 E7).
 # Updated for 64 MiB streaming response body ceiling (LLP 1241 / I027), auth.js pagehide teardown (LLP 1245 Wave 2),
 # static-web release CSS/single-session specialization, release request retirement out of `book` (LLP 1247.002),
 # Format-7 development site metadata (LLP 1248), development console.error logging for unobserved resource failures,
 # bounded release resource.js history, and auth.js peer-leave TTL + CommitRefused backoff (LLP 1184).
-0588e5de086d0e2cf3939c88549b4fe7cceed45a29c9654e6cd08cdd56f7e3cf  root-false
-7487f9e03503697e6c4bb90f342acbfb750b4f3bc42d4a9a7441509c60a9f92b  root-true
-2468ca56145454a20fdc1701ed63b0e808e9292e3a5542427f3c7e3ecdf31d6e  keyed-false
-2fedd9156c38bcb9a600f7bda7df0867f14733f3a3407a8362be3b21afc50f5a  keyed-true
+6f0e5e3ddb2762ca44637ed335a203aca637325bbdb51f674353f7a465dc9d56  root-false
+f103f5a47d6b4cad4e03036db58a89018ed3b103aa71c9b1febbbb5155714598  root-true
+115a1121a644d8b6c4b3de735b9065282e9537145833ce1e026d9364582457bf  keyed-false
+cf02366b51d6f2a63ff14b752c3c561b9e8dd159629ca426bcecc22ca8ad320d  keyed-true
 3ab340cbe7e4440f469500c43262032e131900acbab4f83e6bb6088321cb13f3  auth-false
-8333b08452fe8af097672d7d25fb73b976f991f1b8e16337683d64afea35b78f  auth-true
+5be36cfc940959fc7bc8c5cc91c7e38d91d55eeb5fb3558f1f6b4e8db73db25a  auth-true

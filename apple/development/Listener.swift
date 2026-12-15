@@ -956,10 +956,14 @@ func platformTextStyle(_ host: SessionView, _ node: UInt32, _ reference: [String
     var attributes: [NSAttributedString.Key: Any] = [
       .font: expected.font!, .paragraphStyle: p, .baselineOffset: 0,
     ]
+    var baseline = expected.font.ascender
     if let h = h {
+      let ascent = expected.font.ascender.rounded()
+      let descent = -expected.font.descender
+      baseline = ascent + floor((h - ascent - descent.rounded()) / 2)
       p.minimumLineHeight = h
       p.maximumLineHeight = h
-      attributes[.baselineOffset] = (h - expected.font.ascender + expected.font.descender) / 2
+      attributes[.baselineOffset] = h - descent - baseline
     }
     if let kern = reference["kern"] as? NSNumber, kern.doubleValue != 0 { attributes[.kern] = kern }
     attributes[.underlineStyle] =
@@ -974,11 +978,14 @@ func platformTextStyle(_ host: SessionView, _ node: UInt32, _ reference: [String
     let count = (textGeometry(expected)["lineCount"] as! Int)
     let line = h ?? expected.font.lineHeight
     let height = h.map { $0 * CGFloat(count) } ?? expected.sizeThatFits(limit).height
-    expected.frame.size.height = height
+    // The scene quantizes layout to 1/64 pt. The backing layer needs
+    // a whole number of physical rows without losing the bottom line.
+    let scale = label.traitCollection.displayScale
+    let rounded = (height * 64).rounded() / 64
+    let backing = ceil(rounded * scale) / scale
+    expected.frame.size.height = backing
+    answer["expectedFrameHeight"] = backing
     expected.textColor = label.textColor
-    let baseline =
-      expected.font.ascender
-      + (h.map { ($0 - expected.font.ascender + expected.font.descender) / 2 } ?? 0)
     let actual = textGeometry(label)
     answer.merge(actual) { _, new in new }
     answer["kernelHeight"] = record.height
@@ -1044,8 +1051,16 @@ func platformTextStyle(_ host: SessionView, _ node: UInt32, _ reference: [String
     answer["expectedBaselines"] = (0..<count).map {
       Double((baseline + CGFloat($0) * line) * 64).rounded() / 64
     }
-    answer["expectedPixels"] = textPixels(expected).0
     answer["expectedWidth"] = ceil(expected.sizeThatFits(limit).width)
+    if let h, count > 0 {
+      // Build an independent UIKit reference. Set the baseline attribute
+      // from the last line of the fixture, without a drawing transform.
+      let native = ((height + expected.font.descender) * scale).rounded() / scale
+      let target = baseline + CGFloat(count - 1) * h
+      attributes[.baselineOffset] = native - target + (0.5 - 1.0 / 128) / scale
+      expected.attributedText = NSAttributedString(string: text, attributes: attributes)
+    }
+    answer["expectedPixels"] = textPixels(expected).0
   }
   return answer
 }
@@ -1100,7 +1115,7 @@ func textGeometry(_ label: UILabel) -> [String: Any] {
 func textPixels(_ label: UILabel) -> (String, Int) {
   guard label.bounds.width > 0, label.bounds.height > 0 else { return ("empty", 0) }
   let format = UIGraphicsImageRendererFormat()
-  format.scale = 2
+  format.scale = label.traitCollection.displayScale
   format.opaque = false
   let image = UIGraphicsImageRenderer(size: label.bounds.size, format: format).image { context in
     label.layer.render(in: context.cgContext)

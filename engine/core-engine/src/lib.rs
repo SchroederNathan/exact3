@@ -23,6 +23,7 @@ pub mod app;
 #[cfg(not(exact_core_no_std))]
 pub use app::{ExactApp, NavSnapshot, WindowWaker, NAV_SNAPSHOT_SCHEMA};
 mod border;
+pub use border::inset_rgba;
 mod carried;
 #[cfg(not(exact_core_no_std))]
 mod clock_arm;
@@ -67,8 +68,8 @@ pub use clock_arm::PostedInputs;
 pub use development::{Compiled, Declaration, Detail, Exclusion, Place, SelectionMount};
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::{
-    app_sources, back_guards_required, dialog_commands_required, has_app_sources, never_wakes,
-    ActionHook,
+    app_sources, back_guards_required, derive_evaluation_order, dialog_commands_required,
+    has_app_sources, never_wakes, resource_evaluation_order, ActionHook,
 };
 pub use exact_engine_api::DEFAULT_VIEWPORT;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
@@ -85,6 +86,8 @@ pub mod ibex_carrier;
 mod image_sizes;
 #[cfg(not(exact_core_no_std))]
 pub use image_sizes::{ImageNodeRow, VectorNodeRow};
+#[cfg(not(exact_core_no_std))]
+mod host_commands;
 mod input;
 mod journal;
 #[cfg(not(exact_core_no_std))]
@@ -118,6 +121,8 @@ pub use routing::checked as session_routes;
 mod sites;
 #[cfg(not(exact_core_no_std))]
 mod submit;
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+pub use submit::ExternalHrefOutcome;
 #[cfg(not(exact_core_no_std))]
 mod terminal_companion;
 #[cfg(not(exact_core_no_std))]
@@ -209,6 +214,8 @@ pub struct CoreEngine<
     retired: bool,
     url: String,
     queue: VecDeque<QueuedInput>,
+    #[cfg(exact_back_fence_active)]
+    back_fences: (u64, Vec<(u64, Option<u64>)>, Verdict),
     #[cfg(not(exact_core_no_std))]
     receiver: submit::Receiver,
     reply_epoch: Option<reply_authority::ReplyEpoch>,
@@ -228,11 +235,11 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::HostCommand;
+pub use state::{HostCommand, RevealPosition, ShareRequest};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references
-/// `exact_scene::row_pairs::collect_from_revision` or sorts `held_pos` in non-list builds.
+/// `exact_scene::row_pairs::collect_from_revision` or looks up rows in non-list builds.
 #[cfg(not(target_os = "android"))]
 #[derive(Clone, Copy)]
 pub struct RowPairConfig {
@@ -247,8 +254,8 @@ pub struct RowPairConfig {
 
 /// Default Apple list row-pair collector (`LLP 1251.000`).
 /// Kept out of `CoreEngine` publication paths and referenced only through `RowPairConfig`
-/// from Apple list entry points so `-dead_strip` eliminates both the matcher and `held_pos`
-/// indexing/sorting from `apps/hello` and `apps/notes` (`P9`).
+/// from Apple list entry points so `-dead_strip` eliminates both the matcher and row
+/// lookups from `apps/hello` and `apps/notes` (`P9`).
 #[cfg(not(target_os = "android"))]
 pub fn collect_core_row_pairs(
     held: &exact_scene::Tables,
@@ -257,29 +264,12 @@ pub fn collect_core_row_pairs(
     list_parents: &[u32],
     rev: &exact_scene::Revision,
 ) -> Vec<exact_scene::Replace> {
-    let held_pos_buf = held_rows.map(|rows| {
-        let node_table = exact_scene::Table::Node as u32;
-        let mut pos = Vec::with_capacity(list_parents.len() + rev.removals.len());
-        let mut push = |node_id: u32| {
-            if let Some(slot) = held_numbers.id(node_id) {
-                if let Some(idx) = rows.index(slot) {
-                    pos.push((node_id, idx));
-                }
-            }
-        };
-        for &p in list_parents {
-            push(p);
-        }
-        for r in &rev.removals {
-            if r.table == node_table {
-                push(r.key as u32);
-            }
-        }
-        pos.sort_unstable_by_key(|&(id, _)| id);
-        pos.dedup_by_key(|&mut (id, _)| id);
-        pos
-    });
-    exact_scene::row_pairs::collect_from_revision(held, rev, list_parents, held_pos_buf.as_deref())
+    let Some(rows) = held_rows else {
+        return exact_scene::row_pairs::collect_from_revision(held, rev, list_parents, None);
+    };
+    exact_scene::row_pairs::collect_indexed(held, rev, list_parents, &|number| {
+        rows.index(held_numbers.id(number)?)
+    })
 }
 
 #[cfg(not(target_os = "android"))]
@@ -348,6 +338,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    // A native reveal owns both the list window seek and the post-apply scroll.
+    const HOST_REVEALS: bool = cfg!(all(
+        any(exact_host_appkit, target_os = "ios"),
+        not(exact_core_no_std)
+    )) && SELECT & exact_core_plan::HOST_COMMANDS != 0;
+
     /// Take the release queue of the open layout session when the product closes,
     /// after that of a launch the routes table refused.
     pub fn take_layout_retirement(&mut self) -> Option<LayoutRetirement> {
@@ -367,7 +363,8 @@ where
     ) -> Result<Self, String> {
         let shared = plan.into_plan();
         let links = Links {
-            style_column: Some(host.column),
+            // Explicit product metrics can differ from the host's typography.
+            style_column: links.style_column.or(Some(host.column)),
             ..links
         };
         let column = exact_core_plan::vocab::column_index(host.column);
@@ -437,6 +434,8 @@ where
             retired: false,
             url: String::new(),
             queue: VecDeque::new(),
+            #[cfg(exact_back_fence_active)]
+            back_fences: (0, Vec::new(), Verdict::Idle),
             #[cfg(not(exact_core_no_std))]
             receiver: submit::Receiver::new(epoch),
             reply_epoch,
@@ -496,6 +495,16 @@ where
             });
             Verdict::Queued
         }
+    }
+
+    /// Install a host preference store before the first open. A store is
+    /// scoped to this engine, never shared implicitly between applications.
+    #[cfg(not(exact_core_no_std))]
+    pub fn set_root_settings(
+        &mut self,
+        store: alloc::sync::Arc<dyn exact_core_plan::RootSettings>,
+    ) {
+        self.admitted.set_root_settings(store);
     }
 
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1).
@@ -654,13 +663,18 @@ where
                 } else {
                     self.go(&canonical, &mut writes)
                 };
+                let turn = self.recorded();
                 self.record(Cause::Open(canonical), verdict, writes);
                 if verdict != Verdict::Accepted {
-                    return Err(Refusal {
-                        reason: Reason::Table,
-                        detail: format!("{verdict:?}"),
-                        fix: verdict.fix(),
-                    });
+                    let refused = self.refusal(turn).and_then(LayoutRefusalKey::named);
+                    return Err(refused.map_or_else(
+                        || Refusal {
+                            reason: Reason::Table,
+                            detail: format!("{verdict:?}"),
+                            fix: verdict.fix(),
+                        },
+                        layout_refusal,
+                    ));
                 }
             }
             return Ok(self.url.clone());
@@ -841,6 +855,8 @@ where
         let Some(mut queued) = self.queue.pop_front() else {
             return Verdict::Idle;
         };
+        #[cfg(exact_back_fence_active)]
+        let back_fence = self.advance_back_fence_on_pop();
         #[cfg(not(exact_core_no_std))]
         if let Some((arm, end)) = queued.wake {
             return self.fire_deadline(arm, end);
@@ -910,8 +926,24 @@ where
             not(exact_core_product)
         ))]
         let dev_aimed = self.dev_aim_input(input);
+        #[cfg(exact_back_fence_active)]
+        if let Some(want) = back_fence {
+            #[cfg(exact_native)]
+            let blocked = self.has_pending_dialog_show();
+            #[cfg(not(exact_native))]
+            let blocked = false;
+            if blocked || (ROUTES && want.is_some_and(|w| self.back_top_visit() != Some(w))) {
+                self.back_fences.2 = Verdict::Dropped;
+                self.finish_timed_arrival(false);
+                return Verdict::Dropped;
+            }
+        }
         let mut writes = Vec::new();
         let verdict = self.dispatch(input, &mut writes);
+        #[cfg(exact_back_fence_active)]
+        {
+            self.back_fences.2 = verdict;
+        }
         #[cfg(not(exact_core_no_std))]
         self.finish_timed_arrival(verdict == Verdict::Accepted);
         #[cfg(exact_native)]
@@ -1065,6 +1097,12 @@ where
     }
 
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        // A timer or a data reply can request a distant row without changing
+        // any visible state. Mount it before testing whether a scene is due.
+        #[cfg(not(exact_core_no_std))]
+        if Self::HOST_REVEALS && !self.view.status.in_flight() {
+            self.collect_host_commands(None);
+        }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
         #[cfg(not(all(exact_native, not(exact_core_no_std))))]
@@ -1084,26 +1122,15 @@ where
             }
             return Ok(None);
         }
+        if ROUTES {
+            self.expire_inspector();
+        }
         #[cfg(exact_native)]
         return self.walk_native(true);
         #[cfg(not(exact_native))]
         {
             let next = self.delta(true)?;
-            let revision = next.as_ref().map(|r| r.header.revision);
-            let session = self.session.as_mut().expect("a booted session");
-            session
-                .taken(&mut self.view.status, revision)
-                .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
-            if ROUTES {
-                self.view.covered.forget();
-            }
-            // The delta frozen above released its records. Only a plan that mounts rows
-            // after boot publishes a revision of many: its product gives back here, in a
-            // take whose work is the revision's size, what that revision grew their pools
-            // to, and acknowledging stays constant work.
-            if EDITS && revision.is_some() {
-                session.release_records();
-            }
+            self.freeze_revision(next.as_ref())?;
             Ok(next)
         }
     }
@@ -1157,6 +1184,26 @@ where
             self.closed = None;
         }
         true
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
+    for CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        let calls = self
+            .session
+            .as_mut()
+            .map_or_else(Vec::new, |s| s.take_calls());
+        calls
+            .into_iter()
+            .map(|issued| Call {
+                capability: self.capability(issued.capability),
+                target: issued.call.target,
+                source: issued.call.source,
+                args: issued.call.args,
+            })
+            .collect()
     }
 }
 

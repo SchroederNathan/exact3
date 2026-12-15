@@ -550,6 +550,16 @@ where
         self.sync_window_target();
     }
 
+    /// Bind the launch name before the root can read its page or start tasks.
+    #[cfg(exact_host_appkit)]
+    pub fn set_window_name(&mut self, name: String) {
+        debug_assert!(self.session.is_none());
+        self.host
+            .facts
+            .get_or_insert_with(Default::default)
+            .window_name = Some(name);
+    }
+
     /// Attach this session window to an instance-owned [`ExactApp`] handle (`LLP 1212.000` D1).
     pub fn attach_app(
         &mut self,
@@ -560,6 +570,8 @@ where
         if let Some(prev) = self.window.app.take() {
             prev.unregister_window(self.view.scene.session());
         }
+        #[cfg(exact_native)]
+        self.select_declared_back_guards();
         self.window.seen_auth_epoch = app.auth_epoch();
         self.window.is_primary = is_primary;
         let target = self.target_content_identifier();
@@ -629,6 +641,11 @@ where
         // `self.view.generation` stays bound to `self.view.scene`'s immutable consumer generation;
         // `apply_local_fence_reset` mints disjoint VisitIds and fresh mounted node ids.
         self.queue.clear();
+        #[cfg(exact_back_fence_active)]
+        {
+            self.back_fences.1.clear();
+            self.back_fences.2 = exact_engine_api::Verdict::Idle;
+        }
         if let Some(reply_epoch) = self.reply_epoch.as_mut() {
             reply_epoch.rotate();
         }
@@ -649,6 +666,11 @@ where
                 });
         }
         true
+    }
+
+    /// Last `ExactApp.auth_epoch` observed by this window (`0` when single-window or before any fence).
+    pub fn seen_auth_epoch(&self) -> u64 {
+        self.window.seen_auth_epoch
     }
 
     /// Export a fenced per-window [`NavSnapshot`] for OS window state restoration (`LLP 1212.000` D4).

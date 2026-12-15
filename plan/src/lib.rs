@@ -41,6 +41,7 @@ pub mod bytecode;
 pub mod bytes;
 mod entry;
 pub mod i18n;
+pub mod page;
 pub mod pool;
 pub mod units;
 mod unsettled;
@@ -452,12 +453,74 @@ impl Plan {
     /// plan has passed it.
     pub fn validate_semantics(&self) -> Result<(), PlanError> {
         self.validate_base_semantics()?;
+        self.validate_resource_pages()?;
         self.validate_components()
+    }
+
+    /// The continuation and identity of a paginated resource (LLP 1262).
+    pub fn pagination(&self, resource: ResourcesId) -> Option<&ResourcePagesRow> {
+        self.resource_pages
+            .binary_search_by_key(&resource.0, |row| row.resource.0)
+            .ok()
+            .map(|i| &self.resource_pages[i])
+    }
+
+    fn validate_resource_pages(&self) -> Result<(), PlanError> {
+        let mut previous = None;
+        for (i, row) in self.resource_pages.iter().enumerate() {
+            let bad = |field| PlanError::BadReference {
+                table: "resource_pages",
+                row: i as u32,
+                field,
+            };
+            let resource = self.resource(row.resource);
+            if previous.is_some_and(|id| id >= row.resource.0)
+                || host_owned_source(self.str(resource.source))
+                || !resource.each.is_empty()
+                || resource.context != 0
+                || resource.keep
+                || resource.placeholder.is_some()
+                || resource.placeholder_value.len != 0
+                || resource.initial.len != 0
+            {
+                return Err(bad("resource"));
+            }
+            previous = Some(row.resource.0);
+            if !matches!(
+                self.type_(row.cursor_ty).kind,
+                TypeKind::String | TypeKind::Number | TypeKind::Bool | TypeKind::Record
+            ) {
+                return Err(bad("cursor_ty"));
+            }
+            let key = bytecode::page_query_key(self, row.resource, row.next_expr).map_err(bad)?;
+            if self.code(row.query_key_expr) != key.finish() {
+                return Err(bad("query_key_expr"));
+            }
+            if self.list_maximum(resource.ty).map(|n| n.get()) != Some(row.max_pages) {
+                return Err(bad("max_pages"));
+            }
+        }
+        Ok(())
     }
 
     fn validate_base_semantics(&self) -> Result<(), PlanError> {
         self.validate_unsettled()?;
         self.validate_list_maxima()?;
+        for (i, request) in self.route_inspectors.iter().enumerate() {
+            let slot = request.route.0;
+            if !self
+                .routes
+                .get(slot as usize)
+                .is_some_and(|r| r.parent.is_some() && r.presentation == RoutePresentation::Sheet)
+                || (i > 0 && self.route_inspectors[i - 1].route.0 >= slot)
+            {
+                return Err(PlanError::BadReference {
+                    table: "route_inspectors",
+                    row: i as u32,
+                    field: "route",
+                });
+            }
+        }
         let activity = !self.activity_slots.is_empty();
         if self.snapshot_entry.is_empty() {
             if self.snapshot_refresh.is_some() || activity {
@@ -1334,6 +1397,12 @@ impl Plan {
         let mut each = r.each.iter().map(|a| self.arg(a).expr);
         Some((each.next()?, each.next()?))
     }
+
+    /// A serving-origin grant resolves only in the HTTP(S) document that owns the source.
+    pub const SERVING_ORIGIN: &'static str = "serving";
+
+    /// A host without a serving origin cannot dispatch a root-relative source.
+    pub const MISSING_SERVING_ORIGIN: &'static str = "This source needs a serving HTTP(S) origin. Serve the publication over HTTP(S) or declare an absolute source URL for this host.";
 
     /// The declared row of source `name`, when the runner answers it with
     /// one HTTP request (LLP 1162.001).

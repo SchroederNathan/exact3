@@ -1934,6 +1934,7 @@ Failing input:
     view:
       button("Go", onClick=tap)
   $ exact check app.contract
+exact build ios --release --plan
 
 Its record:
   error[check.finding] finding: Contract compiler check reported an error
@@ -1954,6 +1955,7 @@ Repaired, by its machine-applicable fix:
     view:
       button("Go", press=tap)
   $ exact check app.contract
+exact build ios --release --plan
 ```
 
 <a id="check.warning"></a>
@@ -1976,9 +1978,11 @@ Failing input:
 Its record:
   warning[check.warning] finding: Contract compiler check reported a warning
     [lower-level-without-heading] `aria-level` on a `text` with no `role="heading"` does not make a heading: a screen reader is not told it is one on any platform, it gets no heading style, and the iOS navigation bar does not take it for the screen's title. Write the role beside it: `text "Results" role="heading" aria-level=2`
-    at        app.contract:3:5 (bytes 27..31)
+    at        app.contract:3:19 (bytes 41..51)
     actual    [lower-level-without-heading]
-    fix       Explain `check.warning`: exact explain check.warning [a step to complete]
+    fix       Mark this element as a heading [possibly wrong: read it first]
+                edit app.contract at sha256:d6bcf1df962b37bdea2f060a2837dc943077b1f6a7dcc512d71c29ae3eff318b
+                  41..41 -> "role=\"heading\", "
     doc       diag/REFERENCE.md#check.warning
 
 It has no machine-applicable fix: its fixes are steps to complete.
@@ -2040,10 +2044,34 @@ Failing input:
 
 Its record:
   error[build.release-requires-catalogue-link] finding: Release iOS builds require per-app catalogue linking
-    release iOS builds cannot stamp prebuilt development hosts; use per-app catalogue linking on macOS with Xcode or configure EXACT_REMOTE_IOS_HOST
+    release iOS builds require a per-app catalogue link. This command currently assembles development bundles.
     lost      No release iOS bundle was built.
     fix       Inspect release build requirements with --plan: exact build ios --release --plan --json [a step to complete]
     doc       diag/REFERENCE.md#build.release-requires-catalogue-link
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="build.host-unavailable"></a>
+## `build.host-unavailable`
+
+The developer host is missing a build prerequisite. environment, error; emitted by cli.
+
+```text
+The host cannot build the requested target with its installed tools.
+The finding identifies the host-matrix refusal and the prerequisite to supply.
+Run `exact setup --check --json` to inspect `result.targets` (LLP 1209.002 D1).
+
+Failing input:
+  --- missing-sdk
+  absent
+
+Its record:
+  error[build.host-unavailable] environment: The developer host is missing a build prerequisite
+    Install Android SDK Platform 36 or later and set ANDROID_HOME to the SDK directory
+    actual    setup.missing-android-sdk
+    fix       Check build prerequisites on this host: exact setup --check --json [possibly wrong: read it first]
+    doc       diag/REFERENCE.md#build.host-unavailable
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
@@ -2127,6 +2155,53 @@ Its record:
     1 blocking feedback receipt(s) still unexplained
     fix       Record a workaround note or acknowledge each receipt: exact feedback audit [a step to complete]
     doc       diag/REFERENCE.md#feedback.audit-incomplete
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="push.unavailable"></a>
+## `push.unavailable`
+
+This CLI cannot publish an OTA update. environment, error; emitted by cli.
+
+```text
+A local distribution check cannot confirm publication. Use `exact push --check`
+for profile validation. Supply both --recovery and --candidate to check
+persisted-state compatibility. This command never signs or uploads an update.
+
+Failing input:
+  $ exact push
+
+Its record:
+  error[push.unavailable] environment: This CLI cannot publish an OTA update
+    This CLI cannot publish over-the-air updates. No update was uploaded.
+    fix       Check the distribution profile locally without publishing: exact push --check --profile app-store [possibly wrong: read it first]
+    doc       diag/REFERENCE.md#push.unavailable
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="push.evolution-refused"></a>
+## `push.evolution-refused`
+
+The candidate fails OTA persisted-state compatibility. finding, error; emitted by cli.
+
+```text
+The recovery generation must be able to read the candidate's state.
+The finding identifies the incompatible surface (LLP 1209.000 D3).
+
+Failing input:
+  --- candidate.json
+  {"collections":{},"byte_store":{"min_reader_version":1,"written_version":2},"game_save":null}
+  $ exact push --check --recovery recovery.json --candidate candidate.json
+  --- recovery.json
+  {"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}
+
+Its record:
+  error[push.evolution-refused] finding: The candidate fails OTA persisted-state compatibility
+    The candidate failed the persisted-state compatibility check: RequiresStagedRecovery { surface: "byte_store", recovery_max_reader: 1, candidate_written: 2 }
+    fix       Show OTA check options: exact help push [a step to complete]
+    doc       diag/REFERENCE.md#push.evolution-refused
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

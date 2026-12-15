@@ -9,7 +9,7 @@
 //!   four sides, a side a `border` writes its component), so a state row
 //!   overrides each side the base wrote, longhand or not.
 //! - `:active` lowers to the press paint (LLP 1061 D7, D8): its
-//!   `background-color`, `color` and `scale` to
+//!   `background-color`, `color`, `cursor` and `scale` to
 //!   the node's press rows, its `opacity` to the press's absolute
 //!   target (`-exact-press-opacity-to`, lowering's alone), each row keeping
 //!   its `:active` span; the host's one press shows them. Its `scale` is
@@ -40,23 +40,29 @@ const RUNNER_ROWS: [&str; 6] = [
 /// The rows `:hover` and `:focus-visible` take. Their `color` reaches the
 /// subtree as the node's own does (a descendant that writes its own keeps
 /// it); the web and Apple show it, and Linux's looks paint the box alone.
-const HOST_ROWS: [&str; 6] = [
+const HOST_ROWS: [&str; 11] = [
     "scale",
     "background-color",
     "color",
     "border-color",
     "opacity",
     "box-shadow",
+    "outline",
+    "outline-style",
+    "outline-width",
+    "outline-color",
+    "outline-offset",
 ];
 
 /// The rows `:active` takes, and the press paint's row each lowers to: the
 /// press's colour reaches the subtree, so `color` is one (LLP 1061 D7).
-const ACTIVE_ROWS: [(&str, &[exact_kernel_style::StyleId]); 4] = [
+const ACTIVE_ROWS: [(&str, &[exact_kernel_style::StyleId]); 5] = [
     (
         "background-color",
         &[exact_kernel_style::StyleId::PressBackgroundColor],
     ),
     ("color", &[exact_kernel_style::StyleId::PressColor]),
+    ("cursor", &[exact_kernel_style::StyleId::PressCursor]),
     ("opacity", &[exact_kernel_style::StyleId::PressOpacityTo]),
     ("scale", &[exact_kernel_style::StyleId::PressScale]),
 ];
@@ -64,6 +70,7 @@ const ACTIVE_ROWS: [(&str, &[exact_kernel_style::StyleId]); 4] = [
 /// Nodes whose platform state handling restricts authored parts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StateTarget {
+    NativeFocusOutline,
     NativeControl,
     NativeButton,
     ListRow,
@@ -213,6 +220,18 @@ pub(crate) fn checked_as(state: &str, row: &str) -> String {
 /// `row`'s value split into its longhands: a `border-color` its four
 /// sides' (a computed list refused, as on the node), anything else itself.
 fn longhands(row: &Attr) -> Result<Vec<(String, Expr)>, LowerError> {
+    if row.name == "outline" {
+        return ["outline-width", "outline-style", "outline-color"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                Ok((
+                    name.to_string(),
+                    shorthands::component(&row.value, "outline", i)?,
+                ))
+            })
+            .collect();
+    }
     if row.name != "border-color" {
         return Ok(vec![(row.name.clone(), row.value.clone())]);
     }
@@ -461,8 +480,7 @@ fn press_row(row: &Attr, base: &[Attr]) -> Result<Attr, LowerError> {
 
 impl Lowerer<'_> {
     /// Fold `expanded`'s state parts; `None` when it has none. `target` is
-    /// which states the platform alone handles (all on other native controls,
-    /// non-press states on a native button or list row); `implied`
+    /// which state parts the node admits; `implied`
     /// the rows the node takes when its author writes none (a link's text
     /// colour), a base a state's row falls back to; `class_len` how many of
     /// `expanded` are its sheet's and class's.
@@ -494,11 +512,25 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         if let Some(target) = target {
-            if let Some((_, row, _)) = parts
-                .iter()
-                .find(|(state, ..)| target == StateTarget::NativeControl || *state != "active")
-            {
+            if let Some((_, row, _)) = parts.iter().find(|(state, row, _)| match target {
+                StateTarget::NativeFocusOutline => {
+                    *state != "focus-visible"
+                        || !matches!(
+                            row.name.as_str(),
+                            "outline"
+                                | "outline-width"
+                                | "outline-style"
+                                | "outline-color"
+                                | "outline-offset"
+                        )
+                }
+                StateTarget::NativeControl => true,
+                StateTarget::NativeButton | StateTarget::ListRow => *state != "active",
+            }) {
                 let why = match target {
+                    StateTarget::NativeFocusOutline => {
+                        "a native control that accepts only a keyboard focus outline"
+                    }
                     StateTarget::NativeControl => "a native control",
                     StateTarget::NativeButton => {
                         "a native button, whose non-press states are the platform's"

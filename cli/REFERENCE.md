@@ -54,10 +54,10 @@ Verbs:
   update           Move the app's toolchain pin to the qualified release.
   dev              Serve the app locally with live reload and interactive platform launch keys.
   fmt              Format a Contract source file without changing literal spelling.
-  check            Check a Contract file (and optional target host admission) or emit editor grammars.
+  check            Check Contract files and host admission or emit editor grammars.
   setup            Check host triple and Web, iOS, and Android build readiness.
   build            Build a target app or stamp an iOS development host.
-  push             Publish an E4-checked signed OTA update for a distribution profile.
+  push             Check OTA policy locally. Publishing is unavailable.
   symbolicate      Resolve a release fault record offline against a sidecar symbol archive.
   migrate          Emit the exact2-to-exact3 migration checklist or 1.0 stability inventory.
   feedback         Capture, audit, stage, and submit Authoring Diaries v2 feedback.
@@ -1886,8 +1886,8 @@ exact provenance: Look up the compiler nodes at a source place or test id.
 Usage: exact provenance [host] [place-or-test-id]
 
 A file:line:col answers the smallest declarations containing the position,
-including their inner lines. A rendered test id answers its declaration through
-inspect's side table. Node numbers are plan sites; repeated instances share one.
+including every copy expanded at the same source range. A rendered test id answers
+the plan node that produced it. Repeated instances of one plan node share its number.
 A place producing nothing is refused as session.no-target. With no target, read the selected declaration.
 
 Hosts: web, ios; or none, for the session's engine.
@@ -2081,8 +2081,8 @@ exact inspect: Print where a node was declared and the tokens its style read.
 
 Usage: exact inspect [host] [test-id]
 
-The declaration, the instance's use site for a compiled component, and the
-style tokens it reads. The text_color and row_gap observations include the
+The declaring component, its inlined calls from inner to outer, the use site
+of a shared instance, and the style tokens the node reads. The text_color and row_gap observations include the
 presented value and origin. Omit the target to inspect the held selection.
 
 Hosts: web, ios; or none, for the session's engine.
@@ -2100,8 +2100,44 @@ Its result, when it passes:
 {
   "additionalProperties": false,
   "properties": {
+    "chain": {
+      "description": "Inlined calls from the node outwards, ending at the enclosing shared definition or app.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "col": {
+            "type": "integer"
+          },
+          "component": {
+            "type": "string"
+          },
+          "end_col": {
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "component",
+          "file",
+          "line",
+          "col",
+          "end_col"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "checkpoint": {
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "component": {
+      "description": "The component that declares the node.",
       "type": "string"
     },
     "file": {
@@ -2277,6 +2313,8 @@ Its result, when it passes:
     "file",
     "text",
     "tokens",
+    "component",
+    "chain",
     "place",
     "styles"
   ],
@@ -4162,18 +4200,15 @@ Its result, when it passes:
 ## `check`
 
 ```text
-exact check: Check a Contract file (and optional target host admission) or emit editor grammars.
+exact check: Check Contract files and host admission or emit editor grammars.
 
-Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--grammar-textmate] [--grammar-treesitter]
+Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
 
-Runs the full multi-file Contract compiler (`parse`, `types`, `analyze`, `assert`,
-`lower`) on a Contract source file (default `app.contract`) and reports structured
-diagnostics with `exact fix`-compatible edits (LLP 1209.009 D3, LLP 1223.003 D2).
-When given an optional host (`web`, `ios`, `macos`, `android`), also runs that
-host's pure target-admission check without invoking Cargo or platform SDKs
-(LLP 1258.003 D4.2). Pass `--stdin` (optionally with `--stdin-as <path>`) to check
-unsaved editor text, or `--grammar-textmate` / `--grammar-treesitter` to emit
-compiler-table grammars.
+Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
+type, analysis, assertion and lowering diagnostics with `exact fix` edits.
+A named host checks target admission. Without a host, `--strict` checks preview
+session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
+For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
 
 Hosts: web, ios, macos, android; optional (with none, serves the app interactively).
 Target: <path>, optional. Contract file to check (default app.contract).
@@ -4181,6 +4216,7 @@ Arguments:
   --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
 Flags:
   --stdin               Read the root Contract file from stdin.
+  --overlays-stdin      For web, read unsaved Contract buffers as JSON from stdin.
   --grammar-textmate    Emit the P15 table-generated TextMate grammar JSON.
   --grammar-treesitter  Emit the P15 table-generated Tree-sitter grammar.js.
 Global flags: --json, --strict, --help.
@@ -4306,7 +4342,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.
-Refusals: build.release-requires-catalogue-link, build.signing-unavailable, build.stamp-refused, check.finding, and the parser's.
+Refusals: build.release-requires-catalogue-link, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -4490,12 +4526,12 @@ Its result, when it passes:
 ## `push`
 
 ```text
-exact push: Publish an E4-checked signed OTA update for a distribution profile.
+exact push: Check OTA policy locally. Publishing is unavailable.
 
-Usage: exact push [--profile <string>] [--recovery <path>] [--candidate <path>]
+Usage: exact push [--profile <string>] [--recovery <path>] [--candidate <path>] [--check]
 
-Checks distribution profile policy and directional persisted-state evolution
-manifests before publishing a signed OTA update (LLP 1209.000 D3, LLP 1209.002 D2).
+Without --check, push fails. To check rollback safety, supply both
+--recovery and --candidate. No update is signed or uploaded.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -4503,10 +4539,12 @@ Arguments:
   --profile <string>  optional. E7 distribution profile (default app-store).
   --recovery <path>  optional. Recovery EvolutionManifest JSON path.
   --candidate <path>  optional. Candidate EvolutionManifest JSON path.
+Flags:
+  --check  Validate the profile and supplied manifests.
 Global flags: --json, --strict, --help.
-Side effects: network.
+Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: the parser's.
+Refusals: push.unavailable, push.evolution-refused, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -4522,6 +4560,10 @@ Its result, when it passes:
     "profile": {
       "type": "string"
     },
+    "published": {
+      "const": false,
+      "type": "boolean"
+    },
     "verdict": {
       "type": "string"
     }
@@ -4529,6 +4571,7 @@ Its result, when it passes:
   "required": [
     "profile",
     "admitted",
+    "published",
     "verdict"
   ],
   "type": "object"

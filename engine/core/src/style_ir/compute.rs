@@ -15,8 +15,9 @@ impl StyleSite {
         kind: crate::layout_seam::LayoutKind,
         body: BodyFont,
         work: &TokenWork,
-        safe_area: Option<[i32; 4]>,
+        environment: Option<&crate::layout_seam::insets::Insets>,
     ) -> Result<ComputedStyle, CoreFault> {
+        let safe_area = environment.map(|e| e.values);
         let mut style = ComputedStyle::default();
         style.font_size = body.0.units;
         style.text.precise_size = body.0.precise;
@@ -106,7 +107,10 @@ impl StyleSite {
                         relative.push((prop, bits));
                         continue;
                     }
-                    let v = if let StyleValue::Rem(bits) = v {
+                    let v = if let StyleValue::LengthRamp(id) = v {
+                        style.named = true;
+                        StyleValue::Points(column.length(id, body)?.to_bits())
+                    } else if let StyleValue::Rem(bits) = v {
                         style.named = column.tracks_body();
                         let resolved = range::em_length(body.points(), f32::from_bits(bits))?;
                         StyleValue::Points(resolved.to_bits())
@@ -125,6 +129,7 @@ impl StyleSite {
                             .checked_add(inset.adjustment)
                             .ok_or(CoreFault::IntegerOverflow)?;
                         let signed = prop.margin_side().is_some()
+                            || prop.scroll_margin()
                             || matches!(
                                 prop,
                                 StylePropId::TOP
@@ -140,11 +145,36 @@ impl StyleSite {
                         (StylePropId::FONT_SIZE, _) if let Some(font) = v.named_font() => {
                             named = Some(font)
                         }
+                        (_, StyleValue::Math(id)) if prop.font_math() => {
+                            use crate::layout_seam::insets::{FONT_ROOT, FONT_VIEWPORT};
+                            let font = environment
+                                .and_then(|e| e.font(id, body.points(), parent_font))
+                                .ok_or(MalformedStyle)?;
+                            if prop == StylePropId::LINE_HEIGHT {
+                                style.apply(
+                                    prop,
+                                    StyleValue::Points(font.points.to_bits()),
+                                    parent_font,
+                                )?;
+                            } else {
+                                style.set_font_points(font.points)?;
+                                if !font.reads_parent {
+                                    style.inherits &= !2;
+                                }
+                            }
+                            if font.reads_root {
+                                insets_read |= u16::from(FONT_ROOT);
+                            }
+                            if font.reads_viewport {
+                                insets_read |= u16::from(FONT_VIEWPORT);
+                            }
+                        }
                         (StylePropId::FONT_SIZE, StyleValue::Factor(bits)) => {
                             style.set_font_points(parent_font * f32::from_bits(bits))?;
                         }
                         (StylePropId::FONT_SIZE, StyleValue::Points(bits)) => {
                             style.set_font_points(f32::from_bits(bits))?;
+                            style.inherits &= !2;
                         }
                         (StylePropId::SHORTHAND, StyleValue::Keyword(on)) => shorthand = on == 1,
                         (StylePropId::WEIGHT, StyleValue::HeadingWeight) => {
@@ -313,6 +343,36 @@ mod tests {
     }
 
     #[test]
+    fn length_ramp_wire_checks_the_row_and_property() {
+        let value = StyleValue::LengthRamp(0);
+        let ir = StyleIr::compile(&[rule(StylePropId::WIDTH, value)]).unwrap();
+        let encoded = ir.encode().unwrap();
+        assert_eq!(ir.rules, StyleIr::decode(&encoded).unwrap().rules);
+        assert!(StyleIr::compile(&[rule(StylePropId::FONT_SIZE, value)]).is_err());
+        assert!(
+            StyleIr::compile(&[rule(StylePropId::WIDTH, StyleValue::LengthRamp(u8::MAX))]).is_err()
+        );
+    }
+
+    #[test]
+    fn rem_line_height_preserves_the_multiple_and_rejects_invalid_operands() {
+        let prop = StylePropId::LINE_HEIGHT;
+        let value = literal::value(prop, literal::Literal::Str("1.5rem")).unwrap();
+        assert_eq!(value, StyleValue::Rem(1.5f32.to_bits()));
+        for operand in [value, StyleValue::Math(1)] {
+            let ir = StyleIr::compile(&[rule(prop, operand)]).unwrap();
+            assert_eq!(
+                StyleIr::decode(&ir.encode().unwrap()).unwrap().rules,
+                ir.rules
+            );
+        }
+        assert!(StyleIr::compile(&[rule(prop, StyleValue::Math(0))]).is_err());
+        for n in [-1., f32::NAN, f32::INFINITY] {
+            assert!(StyleIr::compile(&[rule(prop, StyleValue::Rem(n.to_bits()))]).is_err());
+        }
+    }
+
+    #[test]
     fn rem_length_resolves_against_root_body_font_and_roundtrips_wire() {
         let parsed = literal::value(StylePropId::MAX_WIDTH, literal::Literal::Str("42rem"))
             .expect("42rem should parse");
@@ -374,5 +434,42 @@ mod tests {
         let expected_pts = 0.66f32 * BodyFont::default().points();
         let expected_units = (f64::from(expected_pts) * 64.0).round() as i32;
         assert_eq!(s.computed_style(node_fs).unwrap().font_size, expected_units);
+    }
+}
+
+impl ComputedStyle {
+    pub fn justify_items(&self) -> Option<u16> {
+        match self.extension(StylePropId::JUSTIFY_ITEMS) {
+            Some(StyleValue::Keyword(code)) => Some(code),
+            _ => None,
+        }
+    }
+
+    pub fn grid_columns(&self) -> Option<u32> {
+        match self.extension(StylePropId::GRID_COLUMNS) {
+            Some(StyleValue::GridColumns(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn grid_column(&self) -> Option<[u32; 2]> {
+        match self.extension(StylePropId::GRID_COLUMN) {
+            Some(StyleValue::GridPlacement(pair)) => Some(pair),
+            _ => None,
+        }
+    }
+
+    pub fn grid_row(&self) -> Option<[u32; 2]> {
+        match self.extension(StylePropId::GRID_ROW) {
+            Some(StyleValue::GridPlacement(pair)) => Some(pair),
+            _ => None,
+        }
+    }
+
+    pub fn grid_rem(&self) -> f32 {
+        match self.extension(GRID_REM) {
+            Some(StyleValue::Points(bits)) => f32::from_bits(bits),
+            _ => 16.,
+        }
     }
 }

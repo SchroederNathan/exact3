@@ -1,0 +1,105 @@
+use super::{emit_for, AdmissionHost};
+use exact_plan::Plan;
+
+/// Emit product-scoped links for a target native archive whose `exact_native` /
+/// `exact_scene_admission` cfgs are known at build time (independent of the host tool's cfgs).
+pub fn emit_native(
+    p: &Plan,
+    with_images: bool,
+    tier2: bool,
+    native: bool,
+    scene_admission: bool,
+) -> Result<String, String> {
+    emit_native_with_colours(p, with_images, tier2, native, scene_admission, false)
+}
+
+/// Like [`emit_native`], optionally forcing literal-colour admission (`literal_colours = true`)
+/// for target archives compiled with `--cfg exact_no_scene_colours` (`LLP 1252` D2.2).
+pub fn emit_native_with_colours(
+    p: &Plan,
+    with_images: bool,
+    tier2: bool,
+    native: bool,
+    scene_admission: bool,
+    literal_colours: bool,
+) -> Result<String, String> {
+    let native_cfg = native.then_some(NativeTarget {
+        scene_admission: Some(scene_admission),
+        host: AdmissionHost::Portable,
+    });
+    emit_for(p, false, with_images, tier2, native_cfg, literal_colours).map(|(src, _)| src)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NativeTarget {
+    pub scene_admission: Option<bool>,
+    pub host: AdmissionHost,
+}
+
+/// Select UIKit presentation policies without changing admission for other native hosts.
+pub fn emit_uikit(
+    p: &Plan,
+    with_images: bool,
+    tier2: bool,
+    native: bool,
+    scene_admission: bool,
+) -> Result<String, String> {
+    let target = Some(NativeTarget {
+        scene_admission: native.then_some(scene_admission),
+        host: AdmissionHost::UIKit,
+    });
+    emit_for(p, false, with_images, tier2, target, true).map(|(src, _)| src)
+}
+
+/// Emit links with the command vocabulary and literal colours of the Mac archive.
+pub fn emit_appkit(
+    p: &Plan,
+    with_images: bool,
+    tier2: bool,
+    native: bool,
+    scene_admission: bool,
+) -> Result<String, String> {
+    let target = Some(NativeTarget {
+        scene_admission: native.then_some(scene_admission),
+        host: AdmissionHost::AppKit,
+    });
+    emit_for(p, false, with_images, tier2, target, true).map(|(src, _)| src)
+}
+
+/// Whether the compiled app needs the built-in clipboard writer and grants its use.
+pub fn clipboard_writer(
+    plan: &exact_plan::Plan,
+    manifest: &serde_json::Value,
+) -> Result<bool, String> {
+    if !exact_core_plan::clipboard_writer_required(plan) {
+        return Ok(false);
+    }
+    if exact_core_plan::any_command(plan, |name, argc| name == "copyText" && argc != 1) {
+        return Err("copyText takes one text argument".into());
+    }
+    let granted = manifest
+        .get("grants")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .any(|v| v.as_str() == Some("clipboard.write"));
+    if !granted {
+        return Err("copyText(text) requires the clipboard.write grant in app.json".into());
+    }
+    Ok(true)
+}
+
+/// Read the app's grant only when its plan uses the clipboard writer.
+pub fn app_clipboard_writer(plan: &Plan, manifest: &std::path::Path) -> Result<bool, String> {
+    if !exact_core_plan::clipboard_writer_required(plan) {
+        return Ok(false);
+    }
+    let data = match std::fs::read(manifest) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", manifest.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+        Err(e) => return Err(format!("{}: {e}", manifest.display())),
+    };
+    clipboard_writer(plan, &data)
+}

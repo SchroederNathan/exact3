@@ -1,10 +1,12 @@
 //! Release distribution, setup, offline symbolication, and exact2 migration CLI handlers
 //! (`LLP 1209.002` D1–D3, `LLP 1209.004` D1–D2, `LLP 1209.008` D1/D4).
 
-use exact_apple_stamp::classify::{classify, ClassifyRequest};
+use super::check_admit as admit;
+use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
+use exact_apple_stamp::plist::BundleOverrides;
 use exact_apple_stamp::stamp::{stamp_with_signer, SignBundle, StampRequest};
-use exact_apple_stamp::{Flavor, SdkTarget, StepEvent};
+use exact_apple_stamp::{SdkTarget, StepEvent};
 use exact_delivery::{
     check_beta_ota_evolution, symbolicate as resolve_fault, EvolutionManifest, FaultRecord,
     SymbolArchive,
@@ -20,13 +22,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-fn detect_host_env() -> HostEnvironment {
+fn detect_host_env(target: Option<ReleasePlatform>) -> HostEnvironment {
     let has_xcode = cfg!(target_os = "macos") && Path::new("/Applications/Xcode.app").exists();
-    let has_android_sdk = std::env::var_os("ANDROID_HOME")
-        .or_else(|| std::env::var_os("ANDROID_SDK_ROOT"))
-        .is_some_and(|p| Path::new(&p).exists())
-        || std::env::var_os("HOME")
-            .is_some_and(|h| Path::new(&h).join("Library/Android/sdk").exists());
+    let has_android_sdk = matches!(target, None | Some(ReleasePlatform::Android))
+        && exact_toolchain_api::android_sdk::root().is_some_and(|root| {
+            exact_toolchain_api::android_sdk::resolve_platform_jar(&root, true).is_ok()
+        });
     let has_remote_ios_host = std::env::var_os("EXACT_REMOTE_IOS_HOST").is_some();
     HostEnvironment {
         has_xcode,
@@ -40,27 +41,50 @@ fn current_target() -> Target {
     Target::parse(TARGET).unwrap_or(Target::MacArm64)
 }
 
+fn host_unavailable(refusal: exact_toolchain_api::Refusal) -> Outcome {
+    Outcome::refused(vec![Diagnostic::new(
+        ids::BUILD_HOST_UNAVAILABLE,
+        refusal.reason,
+    )
+    .actual(refusal.code)
+    .fix(Fix::command(
+        "Check build prerequisites on this host",
+        Applicability::PossiblyWrong,
+        ["exact", "setup", "--check", "--json"],
+    ))])
+}
+
 /// `exact setup [--check]`: verifies developer host triple and Web/iOS/Android build readiness.
 pub fn setup(request: &Request) -> Outcome {
     let host = current_target();
-    let env = detect_host_env();
-    let probe = |platform: ReleasePlatform| match plan_host_target(host, platform, env) {
-        Ok(mode) => json!({ "ready": true, "mode": mode, "remedy": null }),
-        Err(refusal) => json!({ "ready": false, "mode": null, "remedy": refusal.reason }),
-    };
-    let check_only = request.flag("check");
-    Outcome::new(
-        json!({
-            "host": host.tag(),
-            "check_only": check_only,
-            "targets": {
-                "web": probe(ReleasePlatform::Web),
-                "ios": probe(ReleasePlatform::Ios),
-                "macos": probe(ReleasePlatform::Macos),
-                "android": probe(ReleasePlatform::Android),
+    let env = detect_host_env(None);
+    let mut targets = serde_json::Map::new();
+    let mut lines = vec![format!("setup ({})", host.tag())];
+    for (name, platform) in [
+        ("web", ReleasePlatform::Web),
+        ("ios", ReleasePlatform::Ios),
+        ("macos", ReleasePlatform::Macos),
+        ("android", ReleasePlatform::Android),
+    ] {
+        let row = match plan_host_target(host, platform, env) {
+            Ok(mode) => {
+                let mode = json!(mode);
+                let tag = mode
+                    .as_str()
+                    .expect("host build modes serialize as strings");
+                lines.push(format!("  {name} ready ({tag})"));
+                json!({ "ready": true, "mode": mode, "remedy": null })
             }
-        }),
-        format!("setup ({}): web ready", host.tag()),
+            Err(refusal) => {
+                lines.push(format!("  {name} unavailable — {}", refusal.reason));
+                json!({ "ready": false, "mode": null, "remedy": refusal.reason })
+            }
+        };
+        targets.insert(name.to_owned(), row);
+    }
+    Outcome::new(
+        json!({ "host": host.tag(), "check_only": request.flag("check"), "targets": targets }),
+        lines.join("\n"),
     )
 }
 
@@ -92,11 +116,11 @@ pub fn signing_unavailable(host_tag: &str) -> Diagnostic {
 fn load_host_metadata_for_plan(
     request: &Request,
     sdk: SdkTarget,
-) -> Result<(HostPackManifest, Option<HostPartPin>, Option<String>), String> {
+) -> Result<(HostPackManifest, Option<HostPartPin>), String> {
     if let Some(dir) = request.string("host-pack") {
         let path = request.cwd.join(dir).join(HOST_MANIFEST_REL_PATH);
         let manifest = HostPackManifest::load_metadata_only(&path).map_err(|e| e.to_string())?;
-        return Ok((manifest, None, None));
+        return Ok((manifest, None));
     }
     if let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) {
         let core = exact_toolchain::manifest(&root).map_err(|e| e.to_string())?;
@@ -109,18 +133,18 @@ fn load_host_metadata_for_plan(
         let embedded = root.join(format!("share/host-manifests/{part_name}.json"));
         if embedded.is_file() {
             let m = HostPackManifest::load_metadata_only(&embedded).map_err(|e| e.to_string())?;
-            return Ok((m, pin, Some(core.commit)));
+            return Ok((m, pin));
         }
         if let (Some(cache), Some(part)) = (root.parent(), core.parts.get(part_name)) {
             let cached = cache.join(&part.sha256).join(HOST_MANIFEST_REL_PATH);
             if cached.is_file() {
                 let m = HostPackManifest::load_metadata_only(&cached).map_err(|e| e.to_string())?;
-                return Ok((m, pin, Some(core.commit)));
+                return Ok((m, pin));
             }
         }
-        return Ok((HostPackManifest::default_for(sdk), pin, Some(core.commit)));
+        return Ok((HostPackManifest::default_for(sdk), pin));
     }
-    Ok((HostPackManifest::default_for(sdk), None, None))
+    Ok((HostPackManifest::default_for(sdk), None))
 }
 
 fn resolve_host_pack_for_stamp(
@@ -152,23 +176,9 @@ fn resolve_host_pack_for_stamp(
         sha256: p.sha256.clone(),
         archive_bytes: p.archive_bytes,
     });
-    let fetch = exact_toolchain::Fetch {
-        hash: root
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-        cache: root
-            .parent()
-            .ok_or("EXACT_TOOLCHAIN_ROOT lacks a parent cache directory")?
-            .into(),
-        origin: std::env::var("EXACT_TOOLCHAIN_ORIGIN").unwrap_or_default(),
-        target: TARGET.into(),
-    };
     emit_step_event(&StepEvent::start("fetch-host"));
     let t = Instant::now();
-    let parts = exact_toolchain::parts_for(usage);
-    let installed = exact_toolchain::install_parts(&fetch, &core, usage, parts, &request.cwd)
+    let installed = exact_toolchain::install_core_parts(&root, &core, usage, &request.cwd)
         .map_err(|e| e.to_string())?;
     let entry = installed
         .get(part_name)
@@ -184,6 +194,20 @@ fn resolve_host_pack_for_stamp(
         t.elapsed().as_millis() as u64,
     ));
     Ok((entry.directory.clone(), Some(core.commit), pin))
+}
+
+fn check_source_fix(host: &str) -> Fix {
+    Fix::command(
+        "Check the source for this host",
+        Applicability::None,
+        ["exact", "check", host, "--json"],
+    )
+}
+
+fn source_finding(host: &str, message: String) -> Outcome {
+    Outcome::refused(vec![
+        Diagnostic::new(ids::CHECK_FINDING, message).fix(check_source_fix(host))
+    ])
 }
 
 fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> Outcome {
@@ -202,15 +226,13 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     let plan_only = request.flag("plan");
     let unsigned = request.flag("unsigned");
     let allow_unpinned = request.flag("allow-unpinned-host-pack");
-    let flavor = if release {
-        Flavor::Release
-    } else {
-        Flavor::Development
-    };
     let host_target = current_target();
-    let env = detect_host_env();
+    let env = detect_host_env(Some(ReleasePlatform::Ios));
 
-    let (host_manifest, part_pin, _) = match load_host_metadata_for_plan(request, sdk) {
+    let dev_pack = match (!release)
+        .then(|| load_host_metadata_for_plan(request, sdk))
+        .transpose()
+    {
         Ok(v) => v,
         Err(e) => {
             return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e)
@@ -225,14 +247,21 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
 
     let classification = match classify(&ClassifyRequest {
         app_dir: &request.cwd,
-        flavor,
+        overrides: BundleOverrides {
+            bundle_id: request.string("bundle-id"),
+            version: request.string("version"),
+            build_number: request.string("build-number"),
+        },
         sdk,
         host_target,
         host_env: env,
-        host_manifest: &host_manifest,
-        part_pin: part_pin.as_ref(),
+        development_host: dev_pack.as_ref().map(|(manifest, pin)| DevelopmentHost {
+            manifest,
+            part_pin: pin.as_ref(),
+        }),
     }) {
         Ok(c) => c,
+        Err(e) if e.code == "stamp.compile-failed" => return source_finding("ios", e.message),
         Err(e) => {
             return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e.message)
                 .lost("No iOS build plan or bundle was produced.")
@@ -245,16 +274,17 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     };
 
     if plan_only {
-        let mode_val = classification
-            .build_mode
-            .map(|m| serde_json::to_value(m).unwrap_or(serde_json::Value::Null))
-            .unwrap_or(serde_json::Value::Null);
-        let summary = if classification.stampable {
+        let flavor = classification.flavor;
+        let summary = if let Some(host) = classification
+            .host
+            .as_ref()
+            .filter(|_| classification.stampable)
+        {
             format!(
                 "build ios --plan ({}, {}): stampable onto {}",
                 flavor.as_str(),
                 sdk.as_str(),
-                classification.host.host_id
+                host.host_id
             )
         } else {
             format!(
@@ -271,9 +301,9 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 "flavor": flavor.as_str(),
                 "sdk": sdk.as_str(),
                 "profile": profile.as_str(),
-                "build_mode": mode_val,
+                "build_mode": classification.build_mode,
                 "permits_native_code_ota": profile.permits_native_code_ota(),
-                "distributable": release,
+                "distributable": false,
                 "stampable": classification.stampable,
                 "plan_digest": classification.plan_digest,
                 "host": classification.host,
@@ -290,7 +320,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     if release {
         return Outcome::refused(vec![Diagnostic::new(
             ids::BUILD_RELEASE_REQUIRES_CATALOGUE_LINK,
-            "release iOS builds cannot stamp prebuilt development hosts; use per-app catalogue linking on macOS with Xcode or configure EXACT_REMOTE_IOS_HOST",
+            "release iOS builds require a per-app catalogue link. This command currently assembles development bundles.",
         )
         .lost("No release iOS bundle was built.")
         .fix(Fix::command(
@@ -374,7 +404,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             bundle_id_override: request.string("bundle-id"),
             version_override: request.string("version"),
             build_number_override: request.string("build-number"),
-            part_pin: resolved_pin.as_ref().or(part_pin.as_ref()),
+            part_pin: resolved_pin.as_ref(),
         },
         |ev| emit_step_event(&ev),
         (!unsigned).then_some(&sign as &SignBundle),
@@ -446,6 +476,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     )
 }
 
+fn profile_refusal(raw: &str, refusal: exact_toolchain_api::Refusal) -> Outcome {
+    let finding = Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, refusal.reason).actual(raw);
+    Outcome::refused(vec![finding])
+}
+
 /// `exact build [host] [--release] [--plan] [--unsigned] ...`: classifies or builds a target artifact.
 pub fn build(request: &Request) -> Outcome {
     let host_str = request.host.as_deref().unwrap_or("web");
@@ -465,9 +500,7 @@ pub fn build(request: &Request) -> Outcome {
     let profile_raw = request.string("profile").unwrap_or("direct");
     let profile = match DistributionProfile::parse(profile_raw) {
         Ok(p) => p,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e.reason)]);
-        }
+        Err(refusal) => return profile_refusal(profile_raw, refusal),
     };
     let release = request.flag("release");
     let dmg = request.flag("dmg");
@@ -497,11 +530,11 @@ pub fn build(request: &Request) -> Outcome {
     if platform == ReleasePlatform::Macos {
         return build_macos(request, profile, release, dmg, sign_identity);
     }
-    let env = detect_host_env();
+    let env = detect_host_env(Some(platform));
     let mode = match plan_host_target(current_target(), platform, env) {
         Ok(m) => m,
         Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e.reason)]);
+            return host_unavailable(e);
         }
     };
     let privacy_manifest: Option<String> = None;
@@ -534,11 +567,14 @@ fn publish_web(options: &exact_static_web::Build, toolchain: &str) -> exact_op::
 }
 
 fn build_web(request: &Request, profile: DistributionProfile, release: bool) -> Outcome {
-    let env = detect_host_env();
-    let mode = match plan_host_target(current_target(), ReleasePlatform::Web, env) {
+    let mode = match plan_host_target(
+        current_target(),
+        ReleasePlatform::Web,
+        HostEnvironment::default(),
+    ) {
         Ok(m) => m,
         Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e.reason)]);
+            return host_unavailable(e);
         }
     };
     let flavor = if release { "release" } else { "development" };
@@ -590,6 +626,25 @@ fn build_web(request: &Request, profile: DistributionProfile, release: bool) -> 
     outcome
 }
 
+fn macos_build_refusal(cwd: &Path, failure: exact_macos::build::PresentationFailure) -> Outcome {
+    let ctx = admit::AdmissionContext {
+        plan: &failure.plan,
+        map: &failure.map,
+        cwd,
+        target: "app.contract",
+        host: "macos",
+    };
+    let mut lines = Vec::new();
+    let mut out = Outcome::default();
+    for r in failure.refusals {
+        let ranges = admit::refusal_ranges(&ctx, r.key.as_deref(), &r.sites);
+        let finding = admit::host_finding(&ctx, r.message, r.key, r.guidance, ranges, &mut lines);
+        out.findings.push(finding.fix(check_source_fix("macos")));
+    }
+    out.text = lines.join("\n");
+    out
+}
+
 fn build_macos(
     request: &Request,
     profile: DistributionProfile,
@@ -632,11 +687,12 @@ fn build_macos(
         );
     }
     let host_target = current_target();
-    let env = detect_host_env();
+    let env = detect_host_env(Some(ReleasePlatform::Macos));
     let mode = match plan_host_target(host_target, ReleasePlatform::Macos, env) {
-        Ok(m) => m,
+        Ok(m) => Some(m),
+        Err(_) if plan_only => None,
         Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e.reason)]);
+            return host_unavailable(e);
         }
     };
     let flavor = if release { "release" } else { "development" };
@@ -688,7 +744,10 @@ fn build_macos(
         match exact_macos::build::build_artifacts(&request.cwd, &options, &artifacts) {
             Ok(p) => p,
             Err(exact_macos::build::BuildError::Admission(reason)) => {
-                return Outcome::refused(vec![Diagnostic::new(ids::CHECK_FINDING, reason)]);
+                return source_finding("macos", reason);
+            }
+            Err(exact_macos::build::BuildError::Presentation(failure)) => {
+                return macos_build_refusal(&request.cwd, *failure);
             }
             Err(exact_macos::build::BuildError::Tool(e)) => {
                 return Outcome::refused(vec![
@@ -752,17 +811,21 @@ fn build_macos(
     )
 }
 
-/// `exact push [--profile <...>] [--recovery <json>] [--candidate <json>]`: validates E7 profile
-/// and E4 Beta/GA persisted-state evolution admission before publishing a signed OTA update.
+/// Validate a profile and optional recovery pair. Only an explicit preflight
+/// may pass while this CLI lacks a signed OTA publisher (LLP 1209.002 D2).
 pub fn push(request: &Request) -> Outcome {
     let profile_raw = request.string("profile").unwrap_or("app-store");
     let profile = match DistributionProfile::parse(profile_raw) {
         Ok(p) => p,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e.reason)]);
-        }
+        Err(refusal) => return profile_refusal(profile_raw, refusal),
     };
     let mut verdict = "admitted-no-evolution-check";
+    if request.path("recovery").is_some() != request.path("candidate").is_some() {
+        return Outcome::refused(vec![Diagnostic::new(
+            ids::CLI_MISSING_ARGUMENT,
+            "Pass both --recovery and --candidate to check rollback safety.",
+        )]);
+    }
     if let (Some(rec_path), Some(cand_path)) = (request.path("recovery"), request.path("candidate"))
     {
         let read = |p: &std::path::Path| -> Result<EvolutionManifest, String> {
@@ -772,7 +835,12 @@ pub fn push(request: &Request) -> Outcome {
         let (rec, cand) = match (read(&rec_path), read(&cand_path)) {
             (Ok(r), Ok(c)) => (r, c),
             (Err(e), _) | (_, Err(e)) => {
-                return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e)]);
+                return Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, e)
+                    .fix(Fix::command(
+                        "Show OTA manifest options",
+                        Applicability::None,
+                        ["exact", "help", "push"],
+                    ))]);
             }
         };
         if let Err(refusal) = check_beta_ota_evolution(&rec, &cand) {
@@ -780,25 +848,50 @@ pub fn push(request: &Request) -> Outcome {
                 json!({
                     "profile": profile.as_str(),
                     "admitted": false,
+                    "published": false,
                     "verdict": format!("{refusal:?}"),
                 }),
                 format!("push refused: {refusal:?}"),
             );
-            out.findings.push(Diagnostic::new(
-                ids::CLI_INTERNAL,
-                format!("OTA evolution refused: {refusal:?}"),
-            ));
+            out.findings.push(
+                Diagnostic::new(
+                    ids::PUSH_EVOLUTION_REFUSED,
+                    format!(
+                        "The candidate failed the persisted-state compatibility check: {refusal:?}"
+                    ),
+                )
+                .fix(Fix::command(
+                    "Show OTA check options",
+                    Applicability::None,
+                    ["exact", "help", "push"],
+                )),
+            );
             return out;
         }
         verdict = "rollback-safe";
+    }
+    if !request.flag("check") {
+        return Outcome::refused(vec![Diagnostic::new(
+            ids::PUSH_UNAVAILABLE,
+            "This CLI cannot publish over-the-air updates. No update was uploaded.",
+        )
+        .fix(Fix::command(
+            "Check the distribution profile locally without publishing",
+            Applicability::PossiblyWrong,
+            ["exact", "push", "--check", "--profile", profile.as_str()],
+        ))]);
     }
     Outcome::new(
         json!({
             "profile": profile.as_str(),
             "admitted": true,
+            "published": false,
             "verdict": verdict,
         }),
-        format!("push ({}): {verdict}", profile.as_str()),
+        format!(
+            "Local check ({}) completed with {verdict}. No update was published.",
+            profile.as_str()
+        ),
     )
 }
 
@@ -872,7 +965,7 @@ pub fn migrate(request: &Request) -> Outcome {
     }
     let from_exact2 = request.flag("from-exact2");
     let general = [
-        "contract: run `contract migrate <file.contract>` to rewrite retired syntax to Contract Slate v1, then `exact fix` for local repairs (`Name(base, k=v)` -> `base with { k: v }`)",
+        "contract: run `contract migrate <file.contract>` to rewrite retired syntax and type-checked record copies, then `contract check <file.contract> --fix` for other local repairs",
         "data-layer: declare HTTP reads and mutations as Contract `source` blocks (using `{secret:name}` headers), durable local rows as Contract `collection`s, and TypeScript logic as one named export per source in `app.ts` (instead of a single `answer` dispatcher)",
         "persist: declare exact3 persisted slots explicitly (LLP 1209.008 D4)",
         "secret.keep: preserve Keychain/Keystore entries under same bundle ID via recoverable namespace rebinding",
@@ -883,7 +976,7 @@ pub fn migrate(request: &Request) -> Outcome {
     let mut checklist: Vec<String> = general.into_iter().map(String::from).collect();
     if from_exact2 {
         let project = request.cwd.join(request.target.as_deref().unwrap_or("."));
-        if let Err(error) = migration_sources(&project, &mut checklist) {
+        if let Err(error) = migration_checklist(&project, &mut checklist) {
             return Outcome::refused(vec![Diagnostic::new(
                 ids::CHECK_FINDING,
                 format!("Cannot inspect {}: {error}", project.display()),
@@ -902,12 +995,16 @@ pub fn migrate(request: &Request) -> Outcome {
     )
 }
 
-fn migration_sources(project: &Path, checklist: &mut Vec<String>) -> std::io::Result<()> {
+fn migration_checklist(project: &Path, checklist: &mut Vec<String>) -> std::io::Result<()> {
     let policy = contract::WorkspacePolicy::new(project, 16 * 1024 * 1024, usize::MAX)?;
+    for issue in contract::Manifest::authored_diagnostics(&policy) {
+        checklist.push(format!("app.json#{}: {}", issue.pointer, issue.remedy));
+    }
     let (_, files, truncated) = policy.list_contract_files(None, usize::MAX, 128, usize::MAX)?;
+    let mut session = contract::CompileSession::with_workspace_policy(policy.clone());
     for file in files {
-        let (_, _, source) = policy.read_relative_file(&file, policy.max_file_bytes())?;
-        match contract_syntax::migrate::migrate(&source) {
+        let (path, _, source) = policy.read_relative_file(&file, policy.max_file_bytes())?;
+        match session.migrate_path_source(&path, &source) {
             Ok(after) if after != source => {
                 checklist.push(format!("{file}: ready for `contract migrate`."))
             }

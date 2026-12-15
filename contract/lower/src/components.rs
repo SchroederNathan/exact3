@@ -594,6 +594,7 @@ fn use_contexts<'a>(
 }
 
 pub(crate) struct Prepared {
+    pub(crate) types: Option<contract_types::Types>,
     pub(crate) expanded: contract_syntax::Expanded,
     pub(crate) called: Vec<Component>,
     pub(crate) defs: BTreeMap<(String, ContextKey), ()>,
@@ -892,7 +893,9 @@ pub(crate) fn prepare_with_expanded_tier(
             if !same || defs.is_empty() {
                 return None;
             }
+            let types = crate::components_frames::project_types(expanded, types, &ex).ok()?;
             return Some(Prepared {
+                types,
                 expanded: ex,
                 called,
                 defs,
@@ -952,7 +955,7 @@ impl<'a> Lowerer<'a> {
         called_comps: &'a [Component],
         defs: &BTreeMap<(String, ContextKey), ()>,
         site_contexts: &BTreeMap<(String, Span), ContextKey>,
-        instances: &[contract_syntax::inline::Instance],
+        body_instances: &BTreeMap<String, Vec<contract_syntax::Instance>>,
     ) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
         self.components.site_contexts = site_contexts.clone();
@@ -962,6 +965,7 @@ impl<'a> Lowerer<'a> {
             .skip(1)
             .map(|(ci, c)| (c.name.as_str(), (ci, c)))
             .collect();
+        let mut roots = BTreeMap::new();
         for (name, context) in defs.keys() {
             let Some(&(ci, c)) = comp_by_name.get(name.as_str()) else {
                 continue;
@@ -971,13 +975,13 @@ impl<'a> Lowerer<'a> {
                 .b
                 .region(RegionKind::When, None, None, 0, unit, unit, 2)
                 .1[0];
-            let instance = instances
-                .iter()
-                .position(|i| i.component == c.name)
-                .unwrap_or(0) as u32;
-            if let Some(sites) = &mut self.sites {
-                sites.region(0, c.span, Some(instance));
-            }
+            let instance = self.sites.as_mut().map_or(0, |sites| {
+                let root = *roots.entry(name).or_insert_with(|| {
+                    sites.shared_body(c, body_instances.get(name).map(Vec::as_slice))
+                });
+                sites.region(0, c.span, Some(root));
+                root
+            });
             let start = self.b.plan().derives.len() as u32;
             let (read, derives) = component_reads(c);
             let mut props = Vec::with_capacity(c.props.len());
@@ -1206,11 +1210,7 @@ impl<'a> Lowerer<'a> {
                     ));
                 }
                 inner.push(params);
-                let mut asm = exact_plan::asm::Asm::new();
-                let mut locals = 0u16;
-                self.block(&mut asm, &a.body, &inner, &mut locals)?;
-                let code = self.b.code(asm);
-                self.b.set_action_body(def.local_actions[ai], code);
+                self.action_body(def.local_actions[ai], &a.body, &inner)?;
             }
             // Lower view body (handling `a11y-merge` inside framed components too).
             let mut body_view = if def.context.a11y_merged {

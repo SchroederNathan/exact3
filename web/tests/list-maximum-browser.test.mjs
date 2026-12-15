@@ -8,6 +8,22 @@ import { tool } from '../../tools/browser/paths.mjs';
 import { fixtureReady } from './support/browser.mjs';
 import { once } from './support/differential.mjs';
 
+import { intrinsicWidths, tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
+import { followingHints, shortcutHints } from './support/shortcut-hints.mjs';
+import { componentPercent, functionIcons } from './support/component-values.mjs';
+import { appShortcuts } from './support/app-shortcuts.mjs';
+
+for (const engine of ['chromium','firefox']) for (const dev of [false,true]) {
+  test(`the app routes unclaimed shortcuts in ${engine} (dev=${dev})`, async () => {
+    const host = engine === 'chromium' ? browser : await suiteBrowser(engine);
+    try {
+      await appShortcuts(build, (html, run) => visit(html, run, undefined, host), engine, dev);
+    } finally {
+      if (host !== browser) await host.close();
+    }
+  });
+}
+
 const root = resolve(import.meta.dir, '../..');
 const cli = process.env.EXACT_LIST_MAXIMUM_CLI ?? tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
 const replies = `type Row = { id: number }
@@ -100,7 +116,7 @@ function publish(name, source, dev) {
   return readFileSync(join(out, 'index.html'), 'utf8');
 }
 
-async function visit(html, run, answer) {
+async function visit(html, run, answer, host = browser) {
   let content, page;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0,
     fetch: request => answer?.(new URL(request.url).pathname)
@@ -108,7 +124,7 @@ async function visit(html, run, answer) {
   });
   try {
     content = typeof html === 'function' ? html(server.url.origin) : html;
-    page = await browser.newPage();
+    page = await host.newPage();
     await run(page, server.url);
   }
   finally {
@@ -117,7 +133,159 @@ async function visit(html, run, answer) {
   }
 }
 
+for (const dev of [false, true]) {
+  test(`one publication uses its serving origin for typed reads and writes (dev=${dev})`, async () => {
+    const html = publish(`serving-origin-${dev}`, `type Reply = { at: number }
+source load(id: string) -> Reply:
+  origin serving
+  url "/api/look/{id}"
+source save(id: string) -> Reply:
+  origin serving
+  url "/api/look/{id}"
+  method "PUT"
+  body json
+component App:
+  resource row = load("a/b") as shape Reply else empty(at=0)
+  mutation saved as shape Reply
+  action store:
+    send saved = save("a/b")
+  view:
+    column:
+      text row.at.toString() testId="row"
+      text (match saved { case some(v) => v.at.toString(), case none => "idle" }) testId="saved"
+      text (match failure(saved) { case some(why) => why.code, case none => "" }) testId="failure"
+      button "Store" press=store
+`, dev);
+    const elsewhere = [];
+    const other = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+      elsewhere.push(new URL(request.url).pathname);
+      return Response.json({ at: 999 });
+    } });
+    const document = html.replace('<head>', `<head><base href="${other.url.href}">`);
+    const servers = [];
+    try {
+      for (const at of [1, 2]) {
+        const requests = [];
+        let reply = 'valid';
+        const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+          const path = new URL(request.url).pathname;
+          if (path === '/') return new Response(document, { headers: { 'Content-Type': 'text/html' } });
+          if (!path.startsWith('/api/')) return new Response(null, { status: 404 });
+          requests.push([request.method, path, request.headers.get('cookie'), await request.text()]);
+          if (reply === 'redirect') return Response.redirect(new URL('/redirect', other.url), 307);
+          return Response.json({ at: reply === 'invalid' ? 'wrong shape' : at });
+        } });
+        servers.push(server);
+        const page = await browser.newPage();
+        try {
+          await page.context().addCookies([{ name: 'session', value: 'local', url: server.url.href }]);
+          await page.goto(server.url.href);
+          const wait = (id, value) => page.waitForFunction(([id, value]) =>
+            window.document.querySelector('[data-testid="' + id + '"]')?.textContent === value, [id, value], { timeout: 4000 });
+          await wait('row', String(at));
+          const store = page.getByRole('button', { name: 'Store' });
+          await store.click();
+          await wait('saved', String(at));
+          expect(requests).toEqual([['GET', '/api/look/a%2Fb', null, ''], ['PUT', '/api/look/a%2Fb', null, '{"id":"a/b"}']]);
+          reply = 'invalid';
+          await store.click();
+          await wait('failure', 'shape');
+          reply = 'redirect';
+          await store.click();
+          await page.waitForFunction(() => {
+            const code = window.document.querySelector('[data-testid="failure"]')?.textContent;
+            return code && code !== 'shape';
+          }, undefined, { timeout: 4000 });
+          expect(requests.length).toBe(4);
+        } finally {
+          await page.context().close();
+        }
+      }
+      expect(elsewhere.filter(path => path === '/redirect' || path.startsWith('/api/'))).toEqual([]);
+    } finally {
+      for (const server of servers) server.stop(true);
+      other.stop(true);
+    }
+  }, 30000);
+}
+
 const read = (page, id) => page.getByTestId(id).textContent();
+
+for (const dev of [false,true]) {
+  test(`declared settings survive publication and import each typed value once (${dev ? 'development' : 'release'})`, async () => {
+    const source = `component App:
+  state maximum = 2 persist
+  state factor = 1 persist
+  action choose:
+    factor = 0.5
+  action increase:
+    maximum = 3
+  view:
+    column:
+      text maximum.toString() testId="maximum"
+      text factor.toString() testId="factor"
+      button "Choose" press=choose
+      button "Increase" press=increase
+`;
+    const old = 'vfx-editor:renderScale';
+    const settings = {
+      namespace:'dev.exact.editor', version:1,
+      slots:{maximum:{from:[{key:old,path:['max']}]},factor:{from:[{key:'editor:bad'}, {key:old,path:['factor']}]}}
+    };
+    const buildPage = (tag, id, config, cosmetic = '') => {
+      const manifest = {name:'Editor',app:{id,name:'Editor'},web_settings:config};
+      const {result,out} = build(`settings-${dev}-${tag}`, source + cosmetic, dev, {'app.json':JSON.stringify(manifest)});
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      return readFileSync(join(out,'index.html'),'utf8');
+    };
+    const first=buildPage('first','dev.exact.studio',settings);
+    const rebuilt=buildPage('rebuild','dev.exact.studio',settings,'      text "Help"\n');
+    const peer=buildPage('peer','dev.exact.game',{...settings,slots:{maximum:{},factor:{}}});
+    expect(peer).not.toContain('Object.hasOwn(item');
+    const unrelated=buildPage('other','dev.exact.other',{version:1,slots:{factor:{}}});
+    const pages=new Map([['/other',unrelated],['/game',peer],['/rebuild',rebuilt]]);
+    await visit(first, async (page, url) => {
+      await page.goto(new URL('/seed',url).href);
+      await page.evaluate(old=>{
+        localStorage.setItem(old,JSON.stringify({max:1,factor:0.75}));
+        localStorage.setItem('editor:bad','{');
+        localStorage.setItem('untouched','sentinel');
+      },old);
+      await page.goto(url.href);
+      expect(await read(page,'maximum')).toBe('1');
+      expect(await read(page,'factor')).toBe('0.75');
+      await page.evaluate(old=>localStorage.setItem(old,JSON.stringify({max:9,factor:0.9})),old);
+      await page.reload();
+      expect(await read(page,'factor')).toBe('0.75');
+      const stale=await page.context().newPage();
+      await stale.goto(new URL('/game',url).href);
+      expect(await read(stale,'factor')).toBe('0.75');
+      await page.getByRole('button',{name:'Choose'}).click();
+      await stale.getByRole('button',{name:'Increase'}).click();
+      await stale.close();
+      for (const route of ['/rebuild','/game']) {
+        await page.goto(new URL(route,url).href);
+        expect(await read(page,'factor')).toBe('0.5');
+        expect(await read(page,'maximum')).toBe('3');
+      }
+      await page.goto(new URL('/other',url).href);
+      expect(await read(page,'factor')).toBe('1');
+      expect(await page.evaluate(()=>localStorage.getItem('untouched'))).toBe('sentinel');
+      await page.evaluate(old=>{
+        localStorage.clear();
+        localStorage.setItem(old,JSON.stringify({max:'wrong',factor:0.25}));
+      },old);
+      await page.goto(url.href);
+      expect(await read(page,'maximum')).toBe('2');
+      expect(await read(page,'factor')).toBe('0.25');
+      await page.addInitScript(()=>Object.defineProperty(window,'localStorage',{get(){throw new DOMException('storage unavailable','SecurityError')}}));
+      await page.reload();
+      expect(await read(page,'factor')).toBe('1');
+      await page.getByRole('button',{name:'Choose'}).click();
+      expect(await read(page,'factor')).toBe('0.5');
+    }, path => path==='/seed' ? new Response('<html></html>',{headers:{'content-type':'text/html'}}) : pages.has(path) ? new Response(pages.get(path),{headers:{'content-type':'text/html'}}) : undefined);
+  });
+}
 for (const engine of ['chromium', 'firefox']) {
   test(`a native color well fills its cell and keeps keyboard focus in ${engine}`, async () => {
     const html = publish(`color-well-${engine}`, `component App:
@@ -152,9 +320,92 @@ for (const engine of ['chromium', 'firefox']) {
     }
   });
 }
-for (const engine of ['chromium', 'firefox']) {
-  test(`a keyed native range paints the shared value in ${engine}`, async () => {
-    const html = publish(`slider-${engine}`, `component App:
+for (const engine of ['chromium', 'firefox']) for (const dev of [false,true]) {
+  test(`selection and scrollbar colors stay inside their editor in ${engine} (${dev ? 'development' : 'release'})`, async () => {
+    const {result, out} = build(`editor-colors-${engine}-${dev}`, `component App:
+  state label = "first"
+  action rename:
+    label = "second"
+  view:
+    column:
+      view overflow="auto" height=40 scrollbar-width="thin" scrollbar-color="rail.ink transparent" data-label=label testId="editor":
+        ::selection:
+          color="#ffffff"
+          background-color="selection.ink"
+        text "Select me" testId="text"
+        input aria-label="Editable" value="Edit me"
+        view height=280:
+          ::selection:
+            background-color="#991122"
+          text "Nested" testId="nested"
+      view -exact-mode="tone=warm" testId="pin":
+        ::selection:
+          background-color="selection.ink"
+        text "Pinned" testId="pinned"
+      view overflow="auto" height=40 scrollbar-width="thin" testId="plain":
+        view height=280
+      text "Outside" testId="outside"
+      button "Rename" press=rename
+`, dev, {'app.json':JSON.stringify({name:'Editor',app:{id:'dev.exact.editor',name:'Editor'},data:['label']}), 'app.forma': `forma editor
+
+axes
+  tone = cool | warm
+
+theme
+  rail.ink = #667788
+  selection.ink = #225577
+    when tone=warm: #993311
+`});
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    const html = readFileSync(join(out, 'index.html'), 'utf8');
+    const server = Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+    const page = await (await suiteBrowser(engine)).newPage();
+    try {
+      await page.goto(server.url.href);
+      const editor = page.getByTestId('editor');
+      const text = page.getByTestId('text');
+      const field = page.getByLabel('Editable');
+      const outside = page.getByTestId('outside');
+      const selection = el => el.evaluate(node => {
+        const style = getComputedStyle(node, '::selection');
+        return [style.color, style.backgroundColor];
+      });
+      const colors = ['rgb(255, 255, 255)', 'rgb(34, 85, 119)'];
+      const normal = await text.evaluate(node => [getComputedStyle(node).color, getComputedStyle(node).caretColor]);
+      await text.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      });
+      expect(await page.evaluate(() => getSelection().toString())).toBe('Select me');
+      expect(await selection(text)).toEqual(colors);
+      expect(await selection(outside)).not.toEqual(colors);
+      expect((await selection(page.getByTestId('pinned')))[1]).toBe('rgb(153, 51, 17)');
+      expect(await selection(page.getByTestId('nested'))).toEqual([colors[0], 'rgb(153, 17, 34)']);
+      expect(await text.evaluate(node => [getComputedStyle(node).color, getComputedStyle(node).caretColor])).toEqual(normal);
+      await field.evaluate(node => { node.focus(); node.setSelectionRange(0, 4); });
+      expect(await field.evaluate(node => node.value.slice(node.selectionStart, node.selectionEnd))).toBe('Edit');
+      expect(await selection(field)).toEqual(colors);
+      expect(await editor.evaluate(node => getComputedStyle(node).scrollbarColor)).toBe('rgb(102, 119, 136) rgba(0, 0, 0, 0)');
+      expect(html).toContain('scrollbar-width:thin');
+      expect(await editor.evaluate(node => getComputedStyle(node).scrollbarWidth)).toBe(await page.getByTestId('plain').evaluate(node => getComputedStyle(node).scrollbarWidth));
+      expect(await outside.evaluate(node => getComputedStyle(node).scrollbarColor)).toBe('auto');
+      expect(await editor.evaluate(node => { node.scrollTop = 20; return node.scrollTop; })).toBe(20);
+      await page.getByRole('button', {name:'Rename'}).click();
+      expect(await editor.getAttribute('data-label')).toBe('second');
+      expect(await selection(field)).toEqual(colors);
+      await page.emulateMedia({forcedColors:'active'});
+      expect(await editor.evaluate(node => getComputedStyle(node).scrollbarColor)).toBe('auto');
+      expect(await selection(text)).not.toEqual(colors);
+    } finally {
+      await page.close();
+      server.stop(true);
+    }
+  });
+
+  test(`a keyed native range paints the shared value in ${engine} (${dev ? 'development' : 'release'})`, async () => {
+    const html = publish(`slider-${engine}-${dev}`, `component App:
   state gain = 4.25
   action edit(value: number):
     gain = value
@@ -174,14 +425,20 @@ for (const engine of ['chromium', 'firefox']) {
           ::slider-thumb:
             width=12
             background-color="#3344ff"
+            box-shadow="0 0 0 2px #00ff00"
+          :hover::slider-thumb:
+            box-shadow="0 0 0 4px #ff00ff"
+          :active::slider-thumb:
+            box-shadow="0 0 0 6px #0000ff"
       input type="number" value=gain.toString() input=amount aria-label="Amount"
       button "Reset" press=reset
       text gain.toString()
-`, false);
+`, dev);
     const host = await suiteBrowser(engine);
+    const server = Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
     try {
-      const page = await host.newPage({ deviceScaleFactor: 1 });
-      await page.setContent(html);
+      const page = await host.newPage({ deviceScaleFactor: 1, hasTouch: true });
+      await page.goto(server.url.href);
       const range = page.getByLabel('Gain');
       const amount = page.getByLabel('Amount');
       async function check(value) {
@@ -195,31 +452,128 @@ for (const engine of ['chromium', 'firefox']) {
           return Array.from(data.subarray(offset, offset + 3));
         };
         expect(color(center)).toEqual([51, 68, 255]);
-        if (center > 10) expect(color(center - 8)).toEqual([238, 34, 0]);
-        if (center < width - 10) expect(color(center + 8)).toEqual([17, 34, 51]);
+        if (center > 15) expect(color(center - 14)).toEqual([238, 34, 0]);
+        if (center < width - 15) expect(color(center + 14)).toEqual([17, 34, 51]);
+      }
+      async function halo(value, radius, rgb) {
+        const {width,height,data} = decodePng(await range.screenshot());
+        const x = Math.round(6 + (width - 12) * value / 10), y = Math.floor(height / 2) - radius;
+        const offset = (y * width + x) * 4;
+        expect(Array.from(data.subarray(offset,offset+3))).toEqual(rgb);
       }
       await check(4.25);
+      await halo(4.25,7,[0,255,0]);
       await range.press('ArrowRight');
       await check(4.5);
       await range.press('End');
       await check(10);
+      await halo(10,7,[0,255,0]);
       await range.press('Home');
       await check(0);
       const box = await range.boundingBox();
       await page.mouse.move(box.x + 6, box.y + box.height / 2);
+      await halo(0,9,[255,0,255]);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await halo(5,11,[0,0,255]);
       await page.mouse.up();
+      await halo(5,9,[255,0,255]);
+      await range.evaluate(n=>n.disabled=true);
+      await halo(5,7,[0,255,0]);
+      await range.evaluate(n=>n.disabled=false);
+      await page.mouse.move(box.x + box.width + 5, box.y + box.height + 5);
       await check(5);
       await amount.fill('2.5');
       await check(2.5);
       await page.getByRole('button').click();
       await check(8);
+      await halo(8,7,[0,255,0]);
+      if (engine === 'chromium') {
+        const cdp = await page.context().newCDPSession(page);
+        const x = box.x + Math.round(6 + (box.width - 12) * 0.8), y = box.y + box.height / 2;
+        await range.evaluate(n=>{n.addEventListener('pointercancel',()=>n.dataset.cancelled='yes',{once:true});});
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+        expect(await range.evaluate(n=>[n.dataset.cancelled,n.matches(':active')])).toEqual(['yes',false]);
+        await cdp.detach();
+      }
     } finally {
+      server.stop(true);
       await host.close();
     }
   });
 }
+for (const engine of ['chromium', 'firefox']) for (const dev of [false, true]) {
+  test(`a delayed tooltip follows the live keyed target in a scrolling modal in ${engine} (dev=${dev})`, async () => {
+    const html = publish(`modal-tooltip-${engine}-${dev}`, tooltipFixture(), dev);
+    const host = engine === 'chromium' ? browser : await suiteBrowser(engine);
+    try {
+      await visit(html, async (page, url) => {
+        await page.goto(url.href);
+        await page.getByRole('button', { name: 'Open' }).click();
+        const row = page.getByRole('dialog').getByRole('button', { name: 'One', exact: true });
+        const open = page.locator('[role=tooltip]:popover-open');
+        await page.clock.install();
+        await page.clock.pauseAt(new Date(Date.now() + 1000));
+        const enter = () => row.evaluate(n => {
+          const r = n.getBoundingClientRect();
+          n.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: r.left + 18 }));
+        });
+        await enter();
+        await page.clock.runFor(200);
+        await row.locator(':scope > *').first().evaluate(n => {
+          n.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: n.parentElement }));
+        });
+        await page.getByRole('button', { name: 'Order' }).evaluate(n => n.click());
+        await page.clock.runFor(179);
+        expect(await open.count()).toBe(0);
+        await page.clock.runFor(1);
+        expect(await open.textContent({timeout:1000})).toBe('One');
+        const rect = await row.boundingBox(), tip = await open.boundingBox();
+        expect(Math.abs(tip.x + tip.width / 2 - (rect.x + 18))).toBeLessThan(2);
+        expect(await open.evaluate(n => [n.closest('dialog').matches(':modal'), getComputedStyle(n).pointerEvents])).toEqual([true, 'none']);
+        await page.getByTestId('scroll').dispatchEvent('scroll');
+        expect(await open.count()).toBe(0);
+        await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).focus();
+        await page.keyboard.press('Tab');
+        expect(await row.evaluate(n => n.matches(':focus-visible'))).toBe(true);
+        await page.clock.runFor(200);
+        expect(await open.count()).toBe(1);
+        const centered = await open.boundingBox();
+        expect(Math.abs(centered.x + centered.width / 2 - (rect.x + rect.width / 2))).toBeLessThan(2);
+        await page.keyboard.press('Escape');
+        expect(await open.count()).toBe(0);
+        expect(await row.evaluate(n => n === document.activeElement && n.closest('dialog').open)).toBe(true);
+        await enter();
+        await page.clock.runFor(380);
+        await row.dispatchEvent('pointerdown');
+        expect(await open.count()).toBe(0);
+        await enter();
+        await row.dispatchEvent('pointerout');
+        await page.clock.runFor(380);
+        expect(await open.count()).toBe(0);
+        await enter();
+        await page.getByRole('button', { name: 'Remove' }).evaluate(n => n.click());
+        await page.clock.runFor(380);
+        expect(await open.count()).toBe(0);
+        await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).dispatchEvent('pointerover');
+        await page.keyboard.press('Escape');
+        expect(await page.locator('dialog:modal').count()).toBe(0);
+        await page.clock.runFor(380);
+        expect(await open.count()).toBe(0);
+      }, undefined, host);
+    } finally {
+      if (host !== browser) await host.close();
+    }
+  }, 15000);
+}
+
+test('opt-in tooltips follow focused controls and center small pointer targets', () => followingHints(build, visit));
+test('a visual shortcut hint leaves focus and dialog Escape with the control', () => shortcutHints(build, visit));
+test('intrinsic widths reach ordinary views and manual tooltips', () => intrinsicWidths(publish, visit));
+test('keyed tooltips wrap to the authored width and open only for live content', () =>
+  visit(publish('keyed-tooltip-content', tooltipFixture(), false), tooltipContent));
+
 test('modal backdrop tint and blur stay behind the dialog across Escape and reopen', async () => {
   const source = `component App:
   action show:
@@ -352,34 +706,29 @@ test('keyboard records preserve native defaults except for handled shortcuts', a
   });
 });
 
+test('reused components preserve percentage widths through startup and updates', () => componentPercent(publish, visit));
+test('a function selects declared SVG artwork on startup and after a press', () => functionIcons(build, visit));
+
 test('numeric styles reject unknown units and keep the last valid width', async () => {
-  const source = `component App:
-  state size = 100
-  action invalid:
-    size = -1
-  action overflow:
-    size = size / 0
-  action recover:
-    size = 125
-  view:
-    column:
-      button "Invalid" press=invalid
-      button "Overflow" press=overflow
-      button "Recover" press=recover
-      view width=size testId="box"
-`;
+  const source = readFileSync(join(import.meta.dir, 'numeric-lengths.contract.in'), 'utf8');
   const { result } = build('bad-unit', source.replace('width=size', 'display="grid" grid-template-columns=\`\${size}qu 1fr\`'), false);
   expect(result.exitCode).toBe(1);
   expect(result.stdout.toString() + result.stderr.toString()).toContain('grid-template-columns needs numeric slots');
+  const unknown = build('bad-length-unit', source.replace('width=pct(size + delta)', 'width=\`\${size}qu\`'), false).result;
+  expect(unknown.exitCode).toBe(1);
+  expect(unknown.stdout.toString()).toContain('numeric slot followed by px or %');
   await visit(publish('numeric-domain', source, false), async (page, url) => {
     await page.goto(url.href);
-    const width = () => page.getByTestId('box').evaluate(n => n.style.width);
-    for (const label of ['Invalid', 'Overflow']) {
-      await page.getByText(label).click();
-      expect(await width()).toBe('100px');
+    const widths = () => page.locator('[data-testid="box"], [data-testid="percent"], [data-testid="choice"], [data-testid="meter"]')
+      .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
+    expect(await widths()).toEqual([25, 50, 50, 50, 100]);
+    for (const label of ['Invalid', 'Overflow', 'Invalid percentage']) {
+      await page.getByRole('button', { name: label, exact: true }).click();
+      expect(await widths()).toEqual([25, 50, 50, 50, 100]);
     }
     await page.getByText('Recover').click();
-    expect(await width()).toBe('125px');
+    expect(await widths()).toEqual([75, 150, 150, 150, 100]);
+    expect(await page.getByTestId('root').evaluate(node => node.getBoundingClientRect().height / innerHeight)).toBeCloseTo(0.75, 3);
   });
 });
 
@@ -436,23 +785,23 @@ test('numeric styles keep keyed controls mounted across fractional positions', a
   });
 });
 
-test('keyed swatches accept only six hexadecimal digits after the hash', async () => {
-  const { result, out } = build('swatches', `type Item = { color: string }
-component App:
-  resource points = load() as shape Item[] else empty()
-  state chosen = "#112233"
-  action edit(value: string):
-    chosen = value
-  view:
-    column:
-      input aria-label="Color" value=chosen input=edit
-      for item, i in points key=i:
-        view background-color=(i == 0 ? chosen : item.color) testId="swatch":
-          text "Node"
-`, false, { 'app.ts': 'export function load() { return [{color:"#112233"}, {color:"#13aAbB"}]; }' });
+test('backgrounds resolve finite theme names and validate hex colors in keyed rows', async () => {
+  const source = readFileSync(join(import.meta.dir, 'swatch-themes.contract.in'), 'utf8');
+  const { result, out } = build('swatches', source, false, {
+    'app.ts': 'export function load() { return [{color:"#112233"}, {color:"#13aAbB"}]; }',
+    'app.forma': 'forma Swatch\n\ntheme\n  red-soft = #ffaaaa\n  blue-soft = #aaaaff\n',
+  });
   expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
   await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     await page.goto(url.href);
+    const theme = () => page.getByTestId('theme').evaluate(node => getComputedStyle(node).backgroundColor);
+    expect(await theme()).toBe('rgb(255, 170, 170)');
+    await page.getByRole('button', {name:'Grow'}).click();
+    expect(await theme()).toBe('rgb(170, 170, 255)');
+    expect(await page.getByTestId('number').textContent()).toBe('75');
+    expect(errors).toEqual([]);
     const rows = page.getByTestId('swatch');
     await rows.nth(1).waitFor();
     const colors = () => rows.evaluateAll(nodes => nodes.map(n => getComputedStyle(n).backgroundColor));
@@ -581,11 +930,41 @@ test('scroll offsets apply after resizing and preserve user movement on unchange
   });
 });
 
+test('a context menu can run an action without taking the browser menu', async () => {
+  const html = publish('context-menu', `component App:
+  state count = 0
+  action note:
+    count = count + 1
+  view:
+    column:
+      text "Menu" contextmenu=note testId="menu"
+      text count.toString() testId="count"
+`, false);
+  expect(html).not.toContain('function pointerPayload');
+  expect(html).not.toContain('setPointerCapture');
+  await visit(html, async (page, url) => {
+    await page.goto(url.href);
+    const menu = page.getByTestId('menu');
+    await menu.click();
+    expect(await read(page, 'count')).toBe('0');
+    await menu.evaluate(n => n.addEventListener('contextmenu', e => {globalThis.menuEvent = e;}, {capture: true, once: true}));
+    await menu.click({button: 'right'});
+    expect(await read(page, 'count')).toBe('1');
+    expect(await page.evaluate(() => globalThis.menuEvent.defaultPrevented)).toBe(false);
+  });
+});
+
 test('captured pointers stay on the pressed row and finish once', async () => {
   const html = publish('pointer-rows', readFileSync(new URL('./fixtures/pointer-rows.contract', import.meta.url), 'utf8'), false);
   await visit(html, async (page, url) => {
     await page.goto(url.href);
     const row = page.getByRole('button').last();
+    await page.evaluate(() => {
+      document.addEventListener('contextmenu', e => { globalThis.menuEvent = e; }, {capture: true, once: true});
+    });
+    await row.click({button: 'right'});
+    expect(await read(page, 'sample')).toBe('1/mouse/2');
+    expect(await page.evaluate(() => globalThis.menuEvent.defaultPrevented)).toBe(true);
     const node = await row.elementHandle();
     const { x, y } = await row.boundingBox();
     const border = await row.evaluate(n => n.clientLeft);

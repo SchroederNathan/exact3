@@ -246,17 +246,18 @@ fn exact_check_json_piped_into_exact_fix_stdin_repairs_in_one_shot() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Native checks must report the unsaved source and its range even if the saved entry passes.
+/// Each check reads the editor buffer even when the saved entry would pass.
 #[test]
-fn native_check_admits_the_editor_buffer() {
+fn check_admits_the_editor_buffer_for_the_selected_host_or_preview() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("exact_check_buffer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let saved = "component App:\n  view:\n    text \"Hello\"";
     std::fs::write(dir.join("app.contract"), saved).unwrap();
     let edit = dir.join("edit");
-    std::fs::write(&edit, format!("{saved} filter=\"blur(2px)\"\n")).unwrap();
-    for host in ["ios", "android", "macos"] {
+    // UIKit accepts blur. Contrast still exercises refusal of an unsupported value.
+    std::fs::write(&edit, format!("{saved} filter=\"contrast(1.5)\"\n")).unwrap();
+    for host in ["ios", "android", "macos", "--strict"] {
         let out = Command::new(env!("CARGO_BIN_EXE_exact"))
             .args(["check", host, "--stdin", "--json"])
             .current_dir(&dir)
@@ -265,10 +266,232 @@ fn native_check_admits_the_editor_buffer() {
             .unwrap();
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(out.status.code(), Some(1), "{report}");
-        assert_eq!(report["findings"][0]["actual"], "style.filter");
+        let capability = if host == "ios" {
+            "value.style.filter"
+        } else {
+            "style.filter"
+        };
+        assert_eq!(report["findings"][0]["actual"], capability);
         assert_eq!(report["findings"][0]["range"]["line"], 3);
     }
+    // Check the opposite direction too. A valid buffer replaces an inadmissible saved file.
+    std::fs::copy(&edit, dir.join("app.contract")).unwrap();
+    std::fs::write(&edit, saved).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .args(["check", "--strict", "--stdin", "--json"])
+        .current_dir(&dir)
+        .stdin(std::fs::File::open(&edit).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_check_uses_the_packagers_collection_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    let collection = include_str!("../../contract/corpus/origin-collection.contract");
+    std::fs::write(dir.path().join("notes.contract"), collection).unwrap();
+    let check = |target: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .args(["check", "--json"])
+            .args(target)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    std::fs::write(&entry, "component App:\n  view:\n    text \"Ready\"\n").unwrap();
+    assert_eq!(check(&["android"])["verdict"], "pass");
+    std::fs::write(
+        &entry,
+        "use Notes from \"./notes.contract\"\ncomponent App:\n  view:\n    Notes()\n",
+    )
+    .unwrap();
+    assert_eq!(check(&[])["verdict"], "pass");
+    let report = check(&["android"]);
+    assert_eq!(report["verdict"], "findings", "{report}");
+    let finding = &report["findings"][0];
+    assert_eq!(finding["actual"], "[lower-collection-port]");
+    let range = &finding["range"];
+    assert_eq!(range["file"], "notes.contract");
+    assert_eq!(
+        &collection
+            [range["start"].as_u64().unwrap() as usize..range["end"].as_u64().unwrap() as usize],
+        "collection"
+    );
+}
+
+#[test]
+fn strict_check_reports_preview_refusals_at_each_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    let source = "component App:\n  view:\n    column:\n      text \"One\" -exact-layout-transition=\"500ms ease-in-out\"\n      text \"Two\" -exact-layout-transition=\"200ms ease\"\n";
+    std::fs::write(entry, source).unwrap();
+    let run = |flags: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .args(["check", "--json"])
+            .args(flags)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(run(&[])["verdict"], "pass");
+    let report = run(&["--strict"]);
+    assert_eq!(report["verdict"], "findings", "{report}");
+    let finding = &report["findings"][0];
+    assert_eq!(finding["actual"], "style.layout_transition");
+    assert_eq!(finding["range"]["line"], 4);
+    assert_eq!(finding["related"][0]["range"]["line"], 5);
+
+    // Startup reports the refused capability in the session diagnostic.
+    let open = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .args(["open", "/", "--json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let startup: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
+    assert!(!open.status.success(), "{startup}");
+    if !cfg!(unix) {
+        assert_eq!(startup["findings"][0]["id"], "cli.host-unsupported");
+        return;
+    }
+    let message = startup["findings"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains(finding["actual"].as_str().unwrap()),
+        "{message}"
+    );
+    assert!(
+        message.contains("\"style.layout_transition\": 2"),
+        "{message}"
+    );
+}
+
+#[test]
+fn tool_table_refusals_locate_the_tool_names_even_when_they_share_an_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"component App:
+  state servings = 0
+  tool servingsRead reads "Read the serving count." = readCount
+    returns servings
+  tool dailyTotal reads "Read the daily total." = readCount
+    returns servings
+  action readCount:
+    servings = servings
+  view:
+    text servings.toString()
+"#;
+    std::fs::write(dir.path().join("meals.contract"), source).unwrap();
+    for host in ["--strict", "android", "ios", "macos"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(dir.path())
+            .args(["check", host, "meals.contract", "--json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        let finding = &report["findings"][0];
+        assert_eq!(finding["actual"], "table.tools");
+        assert_eq!(finding["related"].as_array().unwrap().len(), 1, "{finding}");
+        for (range, name, line) in [
+            (&finding["range"], "servingsRead", 3),
+            (&finding["related"][0]["range"], "dailyTotal", 5),
+        ] {
+            assert_eq!(range["file"], "meals.contract");
+            assert_eq!(range["line"], line);
+            let at = range["start"].as_u64().unwrap() as usize;
+            let end = range["end"].as_u64().unwrap() as usize;
+            assert_eq!(&source[at..end], name);
+        }
+    }
+}
+
+#[test]
+fn a_disabled_press_cue_needs_no_presenter() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"component App:
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle" -exact-press-haptic=(on ? "none" : "none")
+      text (on ? "On" : "Off") testId="status" -exact-press-haptic="impact-light"
+"#;
+    let entry = dir.path().join("app.contract");
+    std::fs::write(&entry, source).unwrap();
+    std::fs::write(
+        dir.path().join("app.test.contract"),
+        "test \"toggle\":\n  tap \"toggle\"\n  expect text \"status\" == \"On\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(dir.path())
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code().unwrap(), report)
+    };
+    for host in ["--strict", "android", "macos", "ios"] {
+        let (code, report) = run(&["check", host]);
+        assert_eq!(code, 0, "{report}");
+    }
+    let (code, report) = run(&["test"]);
+    assert_eq!(code, 0, "{report}");
+    let active = source.replace(r#"? "none""#, r#"? "selection""#)
+        + r#"      text "Open diary" href="/" -exact-press-haptic="selection"
+"#;
+    std::fs::write(entry, active).unwrap();
+    for host in ["--strict", "android", "macos"] {
+        let (code, report) = run(&["check", host]);
+        assert_eq!(code, 1, "{report}");
+        let finding = &report["findings"][0];
+        assert_eq!(finding["actual"], "value.style.press_haptic", "{report}");
+        assert_eq!(finding["range"]["line"], 7);
+        assert_eq!(finding["related"].as_array().unwrap().len(), 1);
+        assert_eq!(finding["related"][0]["range"]["line"], 9);
+    }
+}
+
+#[test]
+fn host_fact_refusals_locate_only_the_incompatible_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"type Valid = { locale: string }
+type Unsupported = { unavailableField: string }
+component App:
+  resource valid = exactTime() as shape Valid
+  resource first = exactTime() as shape Unsupported
+  resource second = exactTime() as shape Unsupported
+  view:
+    column:
+      text valid.locale
+      text first.unavailableField
+      text second.unavailableField
+"#;
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    for host in ["--strict", "ios"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .args(["check", host, "--json"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        let finding = &report["findings"][0];
+        assert_eq!(finding["actual"], "resources.host-fact-fields");
+        assert_eq!(finding["range"]["line"], 5);
+        assert_eq!(finding["related"].as_array().unwrap().len(), 1);
+        assert_eq!(finding["related"][0]["range"]["line"], 6);
+    }
 }
 
 #[test]
@@ -302,6 +525,7 @@ fn web_check_uses_the_selected_entry_and_unsaved_source() {
         from_disk["findings"].to_string().contains("picker"),
         "{from_disk}"
     );
+    assert_eq!(from_disk["findings"][0]["range"]["file"], "editor.contract");
     let (ok, unsaved) = run(
         &["--stdin", "--stdin-as", "new.contract"],
         "editor.contract",
@@ -318,9 +542,279 @@ fn web_check_uses_the_selected_entry_and_unsaved_source() {
         )
         .0
     );
+    assert_eq!(unsaved["findings"][0]["range"]["file"], "new.contract");
+    let child = dir.join("sections");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::write(
+        child.join("attachment.contract"),
+        refused.replace("App:", "Attachment:"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("composed.contract"), "use Attachment from \"./sections/attachment.contract\"\ncomponent App:\n  view:\n    Attachment()\n").unwrap();
+    let (ok, imported) = run(&["composed.contract"], "app.contract");
+    assert!(!ok, "{imported}");
+    let range = &imported["findings"][0]["range"];
+    assert_eq!(
+        std::path::Path::new(range["file"].as_str().unwrap()),
+        std::path::Path::new("sections/attachment.contract")
+    );
+    assert_eq!(range["line"], 3);
     assert!(!dir.join("new.contract").exists());
     assert_eq!(
         std::fs::read_to_string(dir.join("editor.contract")).unwrap(),
         refused
     );
+}
+
+#[test]
+fn android_setup_and_build_use_the_selected_sdk_platform() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sdk = scratch.path().join("sdk");
+    std::fs::create_dir(&sdk).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_exact"));
+        command
+            .current_dir(scratch.path())
+            .env("ANDROID_HOME", &sdk)
+            .args(args);
+        command
+    };
+    let run = |args: &[&str]| {
+        let output = command(args).arg("--json").output().unwrap();
+        (
+            output.status.code().unwrap(),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+    let (status, setup) = run(&["setup", "--check"]);
+    assert_eq!(status, 0);
+    assert_eq!(setup["result"]["targets"]["android"]["ready"], false);
+    let terminal = || {
+        let output = command(&["setup", "--check"]).output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let missing = terminal();
+    for (name, status) in setup["result"]["targets"].as_object().unwrap() {
+        let detail = if let Some(remedy) = status["remedy"].as_str() {
+            format!("{name} unavailable — {remedy}")
+        } else {
+            format!("{name} ready ({})", status["mode"].as_str().unwrap())
+        };
+        assert!(
+            missing.lines().any(|line| line.trim() == detail),
+            "{detail} missing from {missing}"
+        );
+    }
+    let (status, build) = run(&["build", "android", "--release"]);
+    assert_eq!(status, 3);
+    assert_eq!(build["findings"][0]["actual"], "setup.missing-android-sdk");
+    assert_eq!(
+        build["findings"][0]["fixes"][0]["action"]["argv"],
+        serde_json::json!(["exact", "setup", "--check", "--json"])
+    );
+
+    let platform = sdk.join("platforms/android-36");
+    std::fs::create_dir_all(&platform).unwrap();
+    std::fs::write(platform.join("android.jar"), []).unwrap();
+    assert_eq!(
+        run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
+        true
+    );
+    assert!(terminal()
+        .lines()
+        .any(|line| line.trim() == "android ready (local-android-sdk)"));
+    let (status, build) = run(&["build", "android", "--plan"]);
+    assert_eq!(status, 0);
+    assert_eq!(build["result"]["build_mode"], "local-android-sdk");
+}
+
+#[test]
+fn ported_styles_and_actions_use_the_selected_host_and_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"component App:
+  state on = true
+  action go:
+    copyText("x")
+    setRootFontSize("135%")
+  view:
+    column padding-left=(on ? "var(--exact-safe-area-inset-left)" : "0px"):
+      text "Test" contextmenu=go
+      text "Select" user-select="none"
+      text "Turn" rotate="45deg"
+      text "Hidden" visibility="hidden"
+      text "Blur" filter="blur(2px)"
+      text "Outline" outline-style="none"
+      text "Small" font-size="0.66rem"
+      text "Body" font-size="min(-exact-body, 19px)"
+      text "Press" -exact-press-haptic="impact-light"
+      text "Layout" -exact-layout-transition="500ms ease-in-out"
+"#;
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let check = |host: &str, grant: bool, refusal: Option<(&str, &str)>| {
+        let grants = if grant {
+            vec!["clipboard.write"]
+        } else {
+            vec![]
+        };
+        let manifest = serde_json::json!({
+            "app": {"id":"org.example.port", "name":"Port"}, "grants": grants
+        });
+        std::fs::write(dir.path().join("app.json"), manifest.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .args(["check", host, "--strict", "--json"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(refusal.is_some())),
+            "{report}"
+        );
+        if let Some((key, token)) = refusal {
+            let findings = report["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1, "{report}");
+            assert_eq!(findings[0]["actual"], key, "{report}");
+            let range = &findings[0]["range"];
+            assert_eq!(range["file"], "app.contract");
+            let start = source.find(token).unwrap();
+            assert_eq!(range["start"], start);
+            assert_eq!(range["end"], start + token.len());
+        }
+    };
+    check("ios", false, Some(("command.copyText", "copyText")));
+    check("ios", true, None);
+    for host in ["android", "macos"] {
+        check(host, true, Some(("style.filter", "filter")));
+    }
+}
+
+#[test]
+fn push_only_succeeds_for_an_explicit_local_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(dir.path())
+            .args(["push", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            out.status.success(),
+            report["verdict"] == "pass",
+            "{report}"
+        );
+        report
+    };
+    let manifest =
+        r#"{"collections":{},"byte_store":{"min_reader_version":1,"written_version":1}}"#;
+    std::fs::write(dir.path().join("current.json"), manifest).unwrap();
+    std::fs::write(dir.path().join("broken.json"), "{").unwrap();
+    let malformed = run(&[
+        "--check",
+        "--recovery",
+        "current.json",
+        "--candidate",
+        "broken.json",
+    ]);
+    assert_eq!(malformed["verdict"], "usage", "{malformed}");
+    assert_eq!(malformed["findings"][0]["id"], "cli.argument-malformed");
+    let pair = ["--candidate", "current.json", "--recovery", "current.json"];
+    for args in [&[][..], &pair[..]] {
+        let report = run(args);
+        assert_eq!(report["verdict"], "environment", "{report}");
+        assert_eq!(report["findings"][0]["id"], "push.unavailable");
+    }
+    for flag in ["--candidate", "--recovery"] {
+        let report = run(&["--check", flag, "current.json"]);
+        assert_eq!(report["findings"][0]["id"], "cli.missing-argument");
+    }
+    let checked = run(&["--check"]);
+    assert_eq!(checked["verdict"], "pass", "{checked}");
+    assert_eq!(checked["result"]["verdict"], "admitted-no-evolution-check");
+    assert_eq!(checked["result"]["published"], false);
+    let checked = run(&[
+        "--check",
+        "--candidate",
+        "current.json",
+        "--recovery",
+        "current.json",
+    ]);
+    assert_eq!(checked["verdict"], "pass", "{checked}");
+    assert_eq!(checked["result"]["verdict"], "rollback-safe");
+    assert_eq!(checked["result"]["published"], false);
+}
+
+#[test]
+fn web_check_uses_the_entire_unsaved_buffer_set() {
+    use serde_json::{json, Value};
+    use std::{fs, io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("app.json"),
+        r#"{"app":{"id":"com.exact.reader","name":"Reader"}}"#,
+    )
+    .unwrap();
+    let root = "use Reader from \"./reader.contract\"\ncomponent Workspace:\n  state opened = false\n  action select:\n    opened = true\n  action display:\n    showModal(\"reader\")\n  task reveal when opened:\n    after(1, display)\n  view:\n    column:\n      button \"Open\" press=select\n      Reader()\n";
+    let child = "component Reader:\n  view:\n    dialog id=\"reader\":\n      text \"Hello\"\n";
+    let guarded = "\ncomponent Reader:\n  view:\n    column:\n      if true:\n        dialog id=\"reader\":\n          text \"A page\"\n";
+    fs::write(
+        dir.path().join("app.contract"),
+        "component App:\n  view:\n    text \"disk\"\n",
+    )
+    .unwrap();
+    let buffers = json!({"buffers":[{"path":"app.contract","source":root},{"path":"reader.contract","source":guarded}]});
+    let check = |input: Option<&Value>, args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_exact"));
+        cmd.current_dir(dir.path())
+            .args(["check", "web", "app.contract", "--json"])
+            .args(args);
+        if input.is_some() {
+            cmd.arg("--overlays-stdin");
+        }
+        let mut process = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(input) = input {
+            process
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .unwrap();
+        }
+        let out = process.wait_with_output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let held = check(Some(&buffers), &[]);
+    assert_eq!(held["exit_code"], 1, "{held}");
+    assert!(!dir.path().join("reader.contract").exists());
+    assert_eq!(held["findings"][0]["id"], "web.static-required");
+    assert!(held["findings"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("target is conditional"));
+    fs::write(dir.path().join("app.contract"), root).unwrap();
+    fs::write(dir.path().join("reader.contract"), guarded).unwrap();
+    let saved = check(None, &[]);
+    for key in ["exit_code", "result", "findings", "next", "artifacts"] {
+        assert_eq!(held[key], saved[key], "{key}");
+    }
+    let fixed = check(
+        Some(&json!({"buffers":[{"path":"reader.contract","source":child}]})),
+        &[],
+    );
+    assert_eq!(fixed["exit_code"], 0, "{fixed}");
+    let duplicate = json!({"buffers":[{"path":"reader.contract","source":child},{"path":"./reader.contract","source":""}]});
+    for invalid in [
+        check(Some(&duplicate), &[]),
+        check(Some(&buffers), &["--stdin"]),
+        check(Some(&json!({"buffers":[{"source":child}]})), &[]),
+    ] {
+        assert_eq!(invalid["findings"][0]["id"], "cli.argument-malformed");
+    }
 }

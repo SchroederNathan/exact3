@@ -50,6 +50,7 @@ mod disabled_look;
 pub mod editor_grammar;
 mod edits;
 mod entry;
+pub mod part_colors;
 pub use entry::{
     lower, lower_admitted, lower_admitted_with_options, lower_all, lower_all_inline,
     lower_all_with_options, lower_at_tier, lower_inline, lower_with_collection_port,
@@ -88,6 +89,7 @@ mod native_typed;
 mod nodes;
 mod origin;
 mod overflow;
+mod pages;
 pub mod params;
 mod popover_surface;
 mod resource_args;
@@ -308,6 +310,8 @@ pub(crate) struct Lowerer<'a> {
     errors: Vec<LowerError>,
     /// The locale slot, once a `t` call made it (LLP 1060 D4).
     locale: Option<exact_plan::SlotsId>,
+    /// A command-only catalog gets its slot after lowering the action bodies.
+    sets_locale: bool,
     /// The format locale's slot, once the first localized formatter's call
     /// decided it: `Some(None)` when no table formats otherwise than `en`
     /// (LLP 1054.000.003 D6).
@@ -412,20 +416,7 @@ fn lower_with_sites(
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
     let ex = selective.map_or(full_ex, |p| &p.expanded);
     let root = &ex.root;
-    let projected_types = selective
-        .and_then(|_| {
-            crate::components_frames::maybe_project_root_types(
-                &full_ex.root,
-                &types.components[0],
-                root,
-            )
-        })
-        .map(|root_ct| {
-            let mut projected = types.clone();
-            projected.components[0] = root_ct;
-            projected
-        });
-    let types = projected_types.as_ref().unwrap_or(types);
+    let types = selective.and_then(|p| p.types.as_ref()).unwrap_or(types);
     let is_fn = |name: &str| file.fns.iter().any(|f| f.name == name);
     let shared: Vec<Expr> = file
         .fns
@@ -505,6 +496,7 @@ fn lower_with_sites(
         fixed: BTreeMap::new(),
         errors: Vec::new(),
         locale: None,
+        sets_locale: false,
         format: None,
         texts_used: Default::default(),
         profile,
@@ -727,20 +719,7 @@ fn lower_body<'a>(
             params.push((p.name.clone(), Ref::Param(u32::from(at)), ty));
         }
         inner.push(params);
-        let mut asm = Asm::new();
-        let mut locals = 0u16;
-        let first = l.sites.as_ref().map_or(0, |s| s.writes.len());
-        if let Some(origin) = &mut l.origin {
-            origin.set_action(l.actions[i]);
-        }
-        l.block(&mut asm, &a.body, &inner, &mut locals)?;
-        let code = l.b.code(asm);
-        if let Some(sites) = &mut l.sites {
-            for (pc, _) in &mut sites.writes[first..] {
-                *pc |= u64::from(l.actions[i].0) << 32;
-            }
-        }
-        l.b.set_action_body(l.actions[i], code);
+        l.action_body(l.actions[i], &a.body, &inner)?;
     }
     for (i, m) in root.mutations.iter().enumerate() {
         let mode = match m.mode {
@@ -823,7 +802,12 @@ fn lower_body<'a>(
     }
     l.host_transforms = tags::host_transform_recipients(l, view);
     if let Some(prep) = compiled {
-        l.declare_component_defs(&prep.called, &prep.defs, &prep.site_contexts, &ex.instances)?;
+        l.declare_component_defs(
+            &prep.called,
+            &prep.defs,
+            &prep.site_contexts,
+            &ex.body_instances,
+        )?;
     }
     l.nodes(view, None, None, &scope, 0, None)?;
     if !l.errors.is_empty() {
@@ -958,9 +942,18 @@ impl<'a> Lowerer<'a> {
         scope: &Scope,
         locals: u16,
     ) -> Result<(Code, Ty), LowerError> {
+        self.typed_value(e, scope, locals, false)
+    }
+
+    pub(crate) fn typed_value(
+        &mut self,
+        e: &Expr,
+        scope: &Scope,
+        mut locals: u16,
+        motion: bool,
+    ) -> Result<(Code, Ty), LowerError> {
         let mut asm = Asm::new();
-        let mut locals = locals;
-        let ty = expr::compile(self, &mut asm, e, scope, &mut locals)?;
+        let ty = expr::compile_value(self, &mut asm, e, scope, &mut locals, motion)?;
         Ok((self.b.code(asm), ty))
     }
 

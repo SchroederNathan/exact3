@@ -35,7 +35,9 @@ pub struct SourceMap {
     sources: std::sync::Arc<Sources>,
     snapshot_input: Option<std::sync::Arc<(std::path::PathBuf, contract_syntax::File)>>,
     graph_base: std::sync::Arc<crate::sources::GraphBase>,
+    event_streams: Result<Vec<(String, crate::EventStream)>, String>,
     wrote_notfound: bool,
+    collection: Option<Span>,
 }
 
 /// The declarations and combined data plan for a publication build.
@@ -169,7 +171,7 @@ impl SourceMap {
     }
 
     pub(crate) fn new(
-        sites: Sites,
+        mut sites: Sites,
         sources: Sources,
         root: &std::path::Path,
         file: contract_syntax::File,
@@ -182,20 +184,54 @@ impl SourceMap {
                     .is_some_and(|rows| rows.as_array().is_none_or(|rows| !rows.is_empty()))
             })
         });
+        if let Some(calls) = &mut sites.commands {
+            for span in calls.values_mut() {
+                if let Some(source) = file.names.sources.get(span) {
+                    *span = *source;
+                }
+            }
+        }
         let graph_base = crate::sources::graph_base_from_compiled(&sources, root, &file);
         Self {
             sites: sites.into(),
+            event_streams: sources.manifest.as_ref().map_or_else(
+                || Ok(Vec::new()),
+                |manifest| manifest.event_streams(file.components.first()),
+            ),
             sources: sources.into(),
             wrote_notfound: contract_syntax::implicit_notfound(&file),
+            collection: file
+                .collections()
+                .first()
+                .map(|declaration| declaration.span),
             graph_base: std::sync::Arc::new(graph_base),
             snapshot_input: has_entries.then(|| std::sync::Arc::new((root.to_path_buf(), file))),
         }
+    }
+
+    /// The app directory the compiler used for the manifest and local resources.
+    pub fn compiled_app_root(&self) -> &Path {
+        &self.graph_base.app_root
     }
 
     /// Resolve the source graph from this compilation's already-loaded sources and design
     /// without re-lexing or re-parsing Contract files (`LLP 1243.001` D3).
     pub fn source_graph(&self) -> crate::SourceGraph {
         self.graph_base.tail_with_design(self.compiled_design())
+    }
+
+    /// Inputs used to publish this compilation. An absent implicit package design
+    /// is a watch dependency and supplied no bytes to the captured build.
+    pub fn publication_graph(&self) -> crate::SourceGraph {
+        let mut graph = self.source_graph();
+        let absent = &self.sources.absent_package_designs;
+        if !absent.is_empty() {
+            graph
+                .sources
+                .retain(|source| !absent.contains(&source.path));
+            graph.consulted.retain(|path| !absent.contains(path));
+        }
+        graph
     }
 
     /// TypeScript declarations over the exact app, widget and design sources
@@ -241,6 +277,11 @@ impl SourceMap {
         }))
     }
 
+    /// Subscriptions resolved against the authored root before lowering introduces component-local names.
+    pub fn event_streams(&self) -> Result<&[(String, crate::EventStream)], &str> {
+        self.event_streams.as_deref().map_err(String::as_str)
+    }
+
     /// The manifest selected for this compilation and its input bytes.
     pub fn admitted_manifest(&self) -> Option<(&crate::Manifest, &[u8])> {
         self.sources
@@ -253,6 +294,16 @@ impl SourceMap {
     /// over the app's files merged.
     pub fn wrote_notfound(&self) -> bool {
         self.wrote_notfound
+    }
+
+    /// The declaration that selected the collection port, in its original source.
+    pub fn collection_source(&self) -> Option<(&std::path::Path, &str, Span)> {
+        let span = self.collection?;
+        Some((
+            self.sources.path(span),
+            self.sources.texts.get(span.source_id as usize)?.as_ref(),
+            span,
+        ))
     }
 
     /// The source files and their bytes as the compiler read them, in load order.
@@ -471,6 +522,33 @@ impl SourceMap {
         Ok(())
     }
 
+    /// The authored command or send source at an offset in this action's bytecode.
+    pub fn command(
+        &self,
+        action: exact_plan::ActionsId,
+        pc: usize,
+    ) -> Option<(&std::path::Path, Span)> {
+        let span = *self.sites.commands.as_ref()?.get(&(action, pc))?;
+        Some((self.sources.path(span), span))
+    }
+
+    /// Authored tool names in the admission map, in plan order.
+    pub fn tool_names(&self) -> impl Iterator<Item = (&Path, Span)> {
+        self.sites
+            .tool_names
+            .iter()
+            .map(|&span| (self.sources.path(span), span))
+    }
+
+    /// Authored calls to the built-in translation function in the lowered plan.
+    pub fn translation_calls(&self) -> impl Iterator<Item = (&Path, Span)> {
+        self.sites
+            .translations
+            .iter()
+            .flatten()
+            .map(|&span| (self.sources.path(span), span))
+    }
+
     /// The assignment identified by action index and relative StoreSlot offset.
     pub fn write(&self, pc: u64) -> Option<(&std::path::Path, (Span, Span))> {
         let (_, span) = self.sites.writes.iter().find(|(at, _)| *at == pc)?;
@@ -486,6 +564,45 @@ impl SourceMap {
         Some((self.sources.path(site.span), (site.span, site.end)))
     }
 
+    /// The authored attribute responsible for a binding, including a pressed-state style.
+    pub fn binding_source(
+        &self,
+        node: usize,
+        kind: exact_plan::BindingKind,
+        id: u16,
+    ) -> Option<(&std::path::Path, Span)> {
+        let span = match kind {
+            exact_plan::BindingKind::Prop => *self
+                .sites
+                .binding_spans
+                .as_ref()?
+                .props
+                .get(&(node as u32, id))?,
+            exact_plan::BindingKind::Style => {
+                match self.style_origin(node, exact_kernel_style::StyleId::from_bit(id.into())?)? {
+                    Origin::State { span, .. } => *span,
+                    origin => self.authored_style(origin)?.span,
+                }
+            }
+        };
+        Some((self.sources.path(span), span))
+    }
+
+    /// The authored handler attribute on this node.
+    pub fn handler_source(
+        &self,
+        node: usize,
+        event: exact_plan::EventKind,
+    ) -> Option<(&std::path::Path, Span)> {
+        let span = *self
+            .sites
+            .binding_spans
+            .as_ref()?
+            .events
+            .get(&(node as u32, event as u32))?;
+        Some((self.sources.path(span), span))
+    }
+
     /// The shared definition holding the plan node, when its component was compiled once.
     pub fn node_component(&self, node: usize) -> Option<exact_plan::ComponentDefsId> {
         self.sites.nodes.get(node)?.component_def
@@ -497,13 +614,20 @@ impl SourceMap {
         node: usize,
         row: exact_kernel_style::StyleId,
     ) -> Option<&contract_lower::Written> {
-        let (_, origin) = self
-            .sites
+        self.authored_style(self.style_origin(node, row)?)
+    }
+
+    fn style_origin(&self, node: usize, row: exact_kernel_style::StyleId) -> Option<&Origin> {
+        self.sites
             .nodes
             .get(node)?
             .rows
             .iter()
-            .find(|(id, _)| *id == row)?;
+            .find(|(id, _)| *id == row)
+            .map(|(_, origin)| origin)
+    }
+
+    fn authored_style<'a>(&self, origin: &'a Origin) -> Option<&'a contract_lower::Written> {
         origin
             .written()
             .filter(|w| self.written_there(&mut Default::default(), w))
@@ -534,6 +658,12 @@ impl SourceMap {
             .filter(|node| node.button.as_ref().is_some_and(|b| b.migrate))
             .map(|node| (self.sources.path(node.span), node.span))
             .collect()
+    }
+
+    /// The authored declaration of a resource, including lifted component instances.
+    pub fn resource_source(&self, id: exact_plan::ResourcesId) -> Option<(&Path, Span)> {
+        let span = self.sites.resources.get(id.0 as usize)?.span;
+        Some((self.sources.path(span), span))
     }
 
     /// Where the plan's slot, derive, resource or action named `name` was declared.
@@ -583,13 +713,11 @@ impl SourceMap {
         }
     }
 
-    /// What each component costs the plan: every use is
-    /// inlined, so a component's plan nodes are its instances' nodes,
-    /// including those of the components it uses. `(component, instances,
-    /// nodes)`, most nodes first; the root is left out.
+    /// Authored uses and plan nodes by component, most nodes first. Inlined children
+    /// contribute nodes to their enclosing component. A shared body counts once.
     pub fn component_costs(&self) -> Vec<(String, usize, usize)> {
         let mut costs: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
-        for inst in self.sites.instances.iter().skip(1) {
+        for inst in self.sites.instances.iter().filter(|i| i.parent.is_some()) {
             costs.entry(inst.component.as_str()).or_default().0 += 1;
         }
         for node in &self.sites.nodes {
@@ -678,7 +806,6 @@ impl SourceMap {
             while let Some((parent, span)) = self.sites.instances[instance]
                 .parent
                 .zip(self.sites.instances[instance].span)
-                .filter(|_| node.component_def.is_none())
             {
                 if !first {
                     out.push(b',');

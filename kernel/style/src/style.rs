@@ -65,6 +65,34 @@ pub use variations::FontVariations;
 /// Largest explicit grid Taffy lays out on one axis.
 pub const MAX_GRID_TRACKS: usize = 10_000;
 
+/// A size resolved from the box's intrinsic contributions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntrinsicSize {
+    /// The narrowest size obtainable by wrapping.
+    MinContent,
+    /// The size without soft wrapping.
+    MaxContent,
+    /// The available size clamped between the intrinsic bounds.
+    FitContent,
+}
+
+impl IntrinsicSize {
+    pub(crate) const ALL: [Self; 3] = [Self::MinContent, Self::MaxContent, Self::FitContent];
+
+    /// The CSS sizing keyword.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MinContent => "min-content",
+            Self::MaxContent => "max-content",
+            Self::FitContent => "fit-content",
+        }
+    }
+
+    pub(crate) fn admitted(style: StyleId) -> bool {
+        matches!(style, StyleId::Width | StyleId::Height | StyleId::FlexBasis)
+    }
+}
+
 /// A length: automatic, absolute points, a percentage of the parent (0–100),
 /// a percentage plus points — CSS's `calc(<p>% + <n>px)`, which the engine
 /// resolves against the percentage's basis — or a safe-area inset of the
@@ -76,6 +104,8 @@ pub enum Dimension {
     /// Let the engine decide.
     #[default]
     Auto,
+    /// A size resolved during layout of the box.
+    Intrinsic(IntrinsicSize),
     /// Layout points.
     Points(f32),
     /// Percent of the containing block, authored as 0–100.
@@ -105,7 +135,7 @@ impl Dimension {
     /// Whether the value is a finite number (or `Auto`).
     pub fn is_finite(&self) -> bool {
         match self {
-            Dimension::Auto | Dimension::Compare(_) => true,
+            Dimension::Auto | Dimension::Intrinsic(_) | Dimension::Compare(_) => true,
             Dimension::Points(v)
             | Dimension::Percent(v)
             | Dimension::Viewport(_, v)
@@ -208,7 +238,7 @@ impl Dimension {
             Dimension::Points(v) => v.to_bits() == 0,
             Dimension::Percent(v) => (v / 100.0).to_bits() == 0,
             // A calc() is a handle the engine resolves, never its zero length.
-            Dimension::Calc(..) | Dimension::Compare(_) => false,
+            Dimension::Intrinsic(_) | Dimension::Calc(..) | Dimension::Compare(_) => false,
             _ => unreachable!("resolved above"),
         }
     }
@@ -341,6 +371,8 @@ impl StyleValue<'_> {
             || t.eq_ignore_ascii_case("unset")
             || (t.eq_ignore_ascii_case("inherit") && StyleMask::INHERITED.has(style))
             || (t.eq_ignore_ascii_case("currentcolor") && style == StyleId::TextColor)
+            // Only a transform other than none establishes a stacking context.
+            || (t.eq_ignore_ascii_case("none") && matches!(style, StyleId::Rotate | StyleId::RotateAxis))
             // @ref LLP 1034 §8: a bound `normal` follows the surrounding
             // scheme, as leaving the row off does (CSS's own `normal` means
             // the page's schemes, which no host here has).
@@ -513,6 +545,14 @@ impl StyleValue<'_> {
                 Ok(Some(d)) => Ok(Some(d)),
                 Ok(None) => env::parse(t).map_err(|refusal| StyleValueError::BadEnv { style, refusal }),
             }?
+            .or_else(|| {
+                if !IntrinsicSize::admitted(style) {
+                    return None;
+                }
+                let text = t.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
+                IntrinsicSize::ALL.into_iter()
+                    .find(|size| text.eq_ignore_ascii_case(size.name())).map(Dimension::Intrinsic)
+            })
             .or_else(|| viewport::parse(t))
                 .or_else(|| {
                     parse_pixel_length(t.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']))
@@ -523,7 +563,7 @@ impl StyleValue<'_> {
                 .or_else(|| absolute_length(t.trim_matches(['\t', '\n', '\u{c}', '\r', ' '])))
                 .ok_or(StyleValueError::WrongKind {
                     style,
-                    expected: "number, px, rem or em length, viewport length (vw/vh/vmin/vmax/svw/svh/lvw/lvh/dvw/dvh), percent, auto, env(safe-area-inset-*), env(viewport-segment-* x y), a calc() of these (+ and - between lengths, * and / by a number), or min()/max()/clamp() of these",
+                    expected: "number, px, rem or em length, viewport length (vw/vh/vmin/vmax/svw/svh/lvw/lvh/dvw/dvh), container length (cqw/cqh/cqi/cqb/cqmin/cqmax), percent, auto, env(safe-area-inset-*), env(viewport-segment-* x y), a calc() of these (+ and - between lengths, * and / by a number), or min()/max()/clamp() of these",
                 }),
             _ => Err(StyleValueError::WrongKind {
                 style,
@@ -651,7 +691,8 @@ pub fn takes_text(style: StyleId) -> bool {
                         | FontStretch
                 )
         }
-        StyleCodec::U16 | StyleCodec::U32 | StyleCodec::I32 => false,
+        StyleCodec::U16 => style == ScrollEdgeEffect,
+        StyleCodec::U32 | StyleCodec::I32 => false,
         _ => true,
     }
 }

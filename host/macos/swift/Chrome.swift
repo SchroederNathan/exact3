@@ -6,7 +6,7 @@ import Foundation
 
 /// Native macOS toolbar delegate minting fresh `NSToolbarItem` instances per toolbar so multi-window
 /// apps never collide on shared toolbar items (`Exact2 Trap 29`).
-final class MacToolbarHost: NSObject, NSToolbarDelegate {
+final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation {
   struct ItemSpec: Equatable {
     let identifier: String
     let title: String
@@ -29,6 +29,43 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
   private(set) var toolbar: NSToolbar
   private var items: [ItemSpec] = []
   private var showBackButton = false
+  var confirmingField: (id: UInt32, generation: UInt32)?
+  var back: (id: UInt32, enabled: Bool)? {
+    didSet {
+      if oldValue?.enabled != back?.enabled, let item = toolbar.items.first,
+        item.itemIdentifier == Self.backId
+      {
+        item.isEnabled = validateToolbarItem(item)
+      }
+    }
+  }
+
+  // The native header covers the authored button. Only its own cover
+  // is expected. Keep the disabled and inert checks on the route to it.
+  func bindBack(_ chrome: ExactSceneChrome, in snapshot: Snapshot, dialogOpen: Bool) {
+    let id = chrome.back
+    var at = Int64(id)
+    var enabled = !dialogOpen
+    while let key = UInt32(exactly: at), let node = snapshot.node(key) {
+      if node.flags & SceneFlag.authoredInert != 0 { enabled = false }
+      if key == id {
+        let flags = SceneFlag.pressable | SceneFlag.disabled
+        enabled = enabled && node.flags & flags == SceneFlag.pressable
+      }
+      if key == chrome.header {
+        let parent = UInt32(exactly: snapshot.parent(key))
+        back = (id, enabled && parent.map { !snapshot.inert($0) } == true)
+        return
+      }
+      if key == chrome.node { break }
+      at = snapshot.parent(key)
+    }
+    back = nil
+  }
+
+  func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+    item.itemIdentifier == Self.backId ? (back?.enabled ?? true) : item.isEnabled
+  }
 
   init(identifier: String, host: SessionView) {
     self.host = host
@@ -45,11 +82,12 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
     guard newItems != items || showBack != showBackButton else { return }
     items = newItems
     showBackButton = showBack
-    while !toolbar.items.isEmpty {
-      toolbar.removeItem(at: 0)
+    let keepBack = showBack && toolbar.items.first?.itemIdentifier == Self.backId
+    var insertAt = keepBack ? 1 : 0
+    while toolbar.items.count > insertAt {
+      toolbar.removeItem(at: insertAt)
     }
-    var insertAt = 0
-    if showBack {
+    if showBack && !keepBack {
       toolbar.insertItem(withItemIdentifier: Self.backId, at: insertAt)
       insertAt += 1
     }
@@ -80,6 +118,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
       item.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
       item.target = self
       item.action = #selector(handleBack(_:))
+      item.isEnabled = validateToolbarItem(item)
       return item
     }
     guard let spec = items.first(where: { $0.identifier == itemIdentifier.rawValue }) else {
@@ -109,7 +148,10 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
   }
 
   @objc private func handleBack(_ sender: Any?) {
-    _ = host?.performNavigationBack()
+    guard let host, !host.routeSheets.transitioning, macInputWindow(host)?.toolbar === toolbar,
+      let item = sender as? NSToolbarItem, item === toolbar.items.first, item.isEnabled
+    else { return }
+    _ = host.performNavigationBack()
   }
 
   @objc private func handleItem(_ sender: AnyObject?) {
@@ -121,7 +163,10 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
     } else {
       return
     }
-    _ = host?.performAccessiblePress(UInt32(clamping: tag))
+    guard let host, !host.routeSheets.transitioning, macInputWindow(host)?.toolbar === toolbar,
+      toolbar.items.contains(where: { $0.isEnabled && ($0 === sender || $0.view === sender) })
+    else { return }
+    _ = host.performAccessiblePress(UInt32(clamping: tag))
   }
 }
 
@@ -131,30 +176,51 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
 /// across all live windows.
 final class MacWindowRegistry: NSObject, NSWindowDelegate {
   private var windows: [UInt64: ExactWindow] = [:]
-  private var sessionWindows: [UInt64: ExactWindow] = [:]
-  private var targetWindows: [String: ExactWindow] = [:]
+  // A link can request reuse even when the route has no window policy.
+  private var requests: [UInt64: (target: String?, url: String, epoch: UInt64)] = [:]
+  private var lastSettings: (root: String, pane: String, frame: NSRect, epoch: UInt64)?
   private var nextId: UInt64 = 1
   var appHandle: UnsafeMutableRawPointer?
 
-  func register(_ window: ExactWindow, sessionId: UInt64 = 0, targetId: String? = nil) -> UInt64 {
+  func register(_ window: ExactWindow, sessionId: UInt64 = 0) -> UInt64 {
     let id = sessionId != 0 ? sessionId : nextId
     nextId = max(nextId, id + 1)
     window.isReleasedWhenClosed = false
     window.delegate = self
     windows[id] = window
-    if sessionId != 0 {
-      sessionWindows[sessionId] = window
-    }
-    if let targetId, !targetId.isEmpty {
-      targetWindows[targetId] = window
-    }
     return id
   }
 
+  func windowName(_ sessionId: UInt64) -> String {
+    let prefix = "exact:window:"
+    guard let target = requests[sessionId]?.target, target.hasPrefix(prefix) else { return "" }
+    return String(target.dropFirst(prefix.count))
+  }
+
   func findWindow(sessionId: UInt64, targetId: String?) -> ExactWindow? {
-    if sessionId != 0, let w = sessionWindows[sessionId] { return w }
-    if let targetId, !targetId.isEmpty, let w = targetWindows[targetId] { return w }
+    if let window = windows[sessionId] { return window }
+    guard let targetId else { return nil }
+    if targetId == "exact:window:main" {
+      return windows.values.first { $0.sessionView?.isPrimaryWindow == true }
+    }
+    for (id, request) in requests where request.target == targetId {
+      guard let win = windows[id], let host = win.sessionView else { continue }
+      if host.snapshot == nil || targetId.hasPrefix("exact:window:") { return win }
+      if let session = host.session, stringBytes({ exact_session_url(session, $0) }) == request.url
+      {
+        return win
+      }
+    }
     return nil
+  }
+
+  func checkOpening(_ host: SessionView, epoch: UInt64) -> Bool {
+    guard host.firstFrameTime == nil, let request = requests[host.sessionId] else { return true }
+    if request.epoch != epoch {
+      host.window?.close()
+      return false
+    }
+    return true
   }
 
   func applyAppSchemeToAllWindows(_ scheme: UInt8) {
@@ -171,11 +237,21 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
-    reuse: Bool = false
+    reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
+    let settings = targetId == "exact:window:settings"
     if reuse, let targetId, !targetId.isEmpty {
       let existingSid = findAppWindowByTarget(appHandle, targetId)
       if let existing = findWindow(sessionId: existingSid, targetId: targetId) {
+        if targetId.hasPrefix("exact:window:"), let host = existing.sessionView,
+          let session = host.session, !(settings && requests[host.sessionId]?.url == url),
+          stringBytes({ exact_session_url(session, $0) }) != url
+        {
+          let opened = Array(url.utf8).withUnsafeBufferPointer {
+            exact_session_open(session, $0.baseAddress, $0.count)
+          }
+          if opened { host.take() }
+        }
         if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
           existing.makeKeyAndOrderFront(nil)
           NSApp.activate(ignoringOtherApps: true)
@@ -188,16 +264,29 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     let rect = NSRect(origin: .zero, size: size)
     let win = ExactWindow(
       contentRect: rect,
-      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      styleMask: settings
+        ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
-      defer: false)
+      defer: ProcessInfo.processInfo.arguments.contains("--exact-background"))
     win.title = title
     win.isRestorable = false
     win.isReleasedWhenClosed = false
     win.autorecalculatesKeyViewLoop = false
     win.center()
+    var startURL = url
+    if settings {
+      win.tabbingMode = .disallowed
+      win.collectionBehavior.insert(.fullScreenNone)
+      win.standardWindowButton(.zoomButton)?.isEnabled = false
+      if let saved = lastSettings, saved.epoch == epoch, saved.root == url {
+        startURL = saved.pane
+        win.setFrame(saved.frame, display: false)
+      }
+    }
     let view = SessionView(
-      planData: planData, startURL: url, frame: rect, appHandle: appHandle, sessionId: sessionId,
+      planData: planData, startURL: startURL, frame: settings ? win.contentLayoutRect : rect,
+      appHandle: appHandle,
+      sessionId: sessionId,
       isPrimary: false, rooted: true)
     view.autoresizingMask = [.width, .height]
     if let firstWin = windows.values.first, let ap = firstWin.appearance {
@@ -207,10 +296,13 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     win.contentView = view
     win.sessionView = view
     win.initialFirstResponder = view
-    _ = register(win, sessionId: sessionId, targetId: targetId)
+    _ = register(win, sessionId: sessionId)
+    requests[sessionId] = (targetId, url, epoch)
     MainActor.assumeIsolated { installMacWorkspace(win, view) }
     view.bootIfNeeded()
-    if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
+    if windows[sessionId] != nil
+      && !ProcessInfo.processInfo.arguments.contains("--exact-background")
+    {
       win.makeKeyAndOrderFront(nil)
     }
     return win
@@ -218,12 +310,18 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     guard let window = sender as? ExactWindow else { return true }
-    return canCloseMacWorkspace(window)
+    return !hideMacWindowIfKept(window) && canCloseMacWorkspace(window)
   }
 
   func windowWillClose(_ notification: Notification) {
     guard let win = notification.object as? ExactWindow else { return }
     if let sv = win.sessionView {
+      if let request = requests[sv.sessionId], request.target == "exact:window:settings",
+        let session = sv.session, sv.snapshot != nil
+      {
+        let pane = stringBytes { exact_session_url(session, $0) }
+        lastSettings = (request.url, pane, win.frame, request.epoch)
+      }
       deactivateAppWindowMenus(sv)
       sv.retireWindow()
       (NSApp.delegate as? ExactMacAppDelegate)?.releasePrimaryWindow(win)
@@ -231,67 +329,9 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     // Re-resolve key safely without retaining a stale array index (`Exact2 Trap 27`).
     if let pair = windows.first(where: { $0.value === win }) {
       windows.removeValue(forKey: pair.key)
-      sessionWindows.removeValue(forKey: pair.key)
-    }
-    for (k, v) in targetWindows where v === win {
-      targetWindows.removeValue(forKey: k)
+      requests.removeValue(forKey: pair.key)
     }
   }
 
   var liveCount: Int { windows.count }
-}
-
-/// Translucent AppKit material / macOS 26 Liquid Glass container (`Trap 24`).
-/// Never pins `.appearance` on native controls; uses `NSGlassEffectView` on macOS 26+ when
-/// glass material is authored, falling back cleanly to `NSVisualEffectView`.
-final class MacMaterialView: NSView {
-  private let effectView: NSVisualEffectView
-
-  override init(frame: NSRect) {
-    self.effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
-    super.init(frame: frame)
-    wantsLayer = true
-    effectView.blendingMode = .withinWindow
-    effectView.state = .followsWindowActiveState
-    effectView.material = .hudWindow
-    effectView.autoresizingMask = [.width, .height]
-    addSubview(effectView)
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create MacMaterialView programmatically")
-  }
-
-  override var isFlipped: Bool { true }
-
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    // Backdrop material views never intercept pointer hits meant for sibling/parent controls.
-    nil
-  }
-
-  func syncAppearance(_ ap: NSAppearance?) {
-    appearance = ap
-    effectView.appearance = ap
-    effectView.needsDisplay = true
-    needsDisplay = true
-  }
-
-  func applyMaterial(_ ordinal: UInt32, cornerRadius: CGFloat) {
-    switch ordinal {
-    case 1, 6, 11, 22:
-      effectView.material = .underWindowBackground
-    case 2, 7, 12, 21:
-      effectView.material = .popover
-    case 4, 9, 14:
-      effectView.material = .sidebar
-    case 5, 10, 15:
-      effectView.material = .titlebar
-    default:
-      effectView.material = .hudWindow
-    }
-    effectView.wantsLayer = true
-    effectView.layer?.cornerRadius = cornerRadius
-    effectView.layer?.cornerCurve = .continuous
-    effectView.layer?.masksToBounds = cornerRadius > 0
-  }
 }

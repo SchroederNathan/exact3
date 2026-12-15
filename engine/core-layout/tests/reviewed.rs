@@ -55,6 +55,31 @@ const NONE: Constraints = Constraints {
     height: 0,
 };
 
+#[test]
+fn a_native_overlay_fills_its_opposing_insets() {
+    let mut s = session();
+    let space = Constraints::new(300 * 64, 200 * 64);
+    let frame = site(&[
+        (StylePropId::POSITION, StyleValue::Keyword(1)),
+        (StylePropId::WIDTH, px(300)),
+        (StylePropId::HEIGHT, px(200)),
+    ]);
+    let overlay = site(&[
+        (StylePropId::POSITION, StyleValue::Keyword(2)),
+        (StylePropId::TOP, px(10)),
+        (StylePropId::RIGHT, px(20)),
+        (StylePropId::BOTTOM, px(30)),
+        (StylePropId::LEFT, px(40)),
+    ]);
+    let native = s
+        .turn(|t| {
+            let root = t.layout_node("", None, LayoutKind::Container, space, frame)?;
+            t.layout_node("", Some(root), LayoutKind::NativeView, NONE, overlay)
+        })
+        .unwrap();
+    assert_eq!(rect(&s, native), in_px(40, 10, 240, 160));
+}
+
 /// The browser's recording `position/abs_left_top` puts a sole absolutely positioned
 /// box of 30 by 40 with `left: 10` and `top: 20` at its insets in the viewport.
 #[test]
@@ -153,6 +178,69 @@ fn a_button_box_follows_its_parents_display() {
     assert_eq!(rect(&kept, button), rect(&fresh, fresh_button));
 }
 
+#[test]
+fn a_sized_button_caption_reflows_its_glyphs_in_a_flex_row() {
+    let mut s = CoreSession::new(1);
+    let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
+    s.set_layout_driver(Some(exact_core_layout::driver_all_with_inline(shaper)));
+    let caption_style = |width| {
+        site(&[
+            (StylePropId::WIDTH, px(width)),
+            (StylePropId::HEIGHT, px(100)),
+        ])
+    };
+    let label = "Meal plan for Friday";
+    let (button, caption) = s
+        .turn(|t| {
+            let row = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(320 * 64, 130 * 64),
+                site(&[
+                    (StylePropId::DISPLAY, StyleValue::Display(Display::Flex)),
+                    (
+                        StylePropId::FLEX_DIRECTION,
+                        StyleValue::FlexDirection(FlexDirection::Row),
+                    ),
+                ]),
+            )?;
+            let button = t.layout_node(
+                "",
+                Some(row),
+                LayoutKind::ButtonBox,
+                NONE,
+                site(&[
+                    (StylePropId::WIDTH, px(160)),
+                    (StylePropId::HEIGHT, px(130)),
+                ]),
+            )?;
+            let caption = t.layout_node(
+                label,
+                Some(button),
+                LayoutKind::Text,
+                NONE,
+                caption_style(150),
+            )?;
+            Ok((button, caption))
+        })
+        .unwrap();
+    let lines = |s: &CoreSession| {
+        let doc = exact_scene::exgl::decode_base64(&s.glyph_lines(caption).unwrap()).unwrap();
+        assert_eq!(doc.source_text, label);
+        doc.lines.len()
+    };
+    let frame = rect(&s, button);
+    assert_eq!((frame.width, frame.height), (160 * 64, 130 * 64));
+    let before = lines(&s);
+    s.turn(|t| t.set_layout_style(caption, caption_style(100)))
+        .unwrap();
+    let resized = rect(&s, caption);
+    assert_eq!((resized.width, resized.height), (100 * 64, 100 * 64));
+    assert_eq!(rect(&s, button), frame);
+    assert!(lines(&s) > before);
+}
+
 /// A host whose first line sits at 8 for a text beginning with `b` and at 12
 /// otherwise, in a box of one size.
 struct Host;
@@ -182,6 +270,12 @@ struct Recorder {
     frames: Rc<RefCell<Vec<LayoutDelta>>>,
 }
 impl LayoutDriver for Recorder {
+    fn set_root_font(
+        &mut self,
+        body: exact_core::style_ir::BodyFont,
+    ) -> Result<bool, exact_core::CoreFault> {
+        self.inner.set_root_font(body)
+    }
     fn set_text_source(&mut self, source: &TextSource) {
         self.inner.set_text_source(source);
     }
@@ -943,4 +1037,107 @@ fn sticky_position_preserves_sticky_style_insets_and_constraints_without_relativ
     while !d.commit() {}
     let abs_rect = out.iter().rfind(|delta| delta.id == abs).unwrap().rect;
     assert_eq!(abs_rect, in_px(7, 5, 20, 10));
+}
+
+#[test]
+fn tile_caption_uses_its_own_positioned_button_in_a_row() {
+    let mut s = CoreSession::new(1);
+    let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
+    s.set_layout_driver(Some(exact_core_layout::driver_all_with_inline(shaper)));
+    let tile = |width| {
+        site(&[
+            (StylePropId::WIDTH, width),
+            (StylePropId::HEIGHT, px(96)),
+            (StylePropId::POSITION, StyleValue::Keyword(1)),
+        ])
+    };
+    let (button, caption) = s
+        .turn(|t| {
+            let row = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(360 * 64, 100 * 64),
+                site(&[
+                    (StylePropId::DISPLAY, StyleValue::Display(Display::Flex)),
+                    (
+                        StylePropId::FLEX_DIRECTION,
+                        StyleValue::FlexDirection(FlexDirection::Row),
+                    ),
+                ]),
+            )?;
+            t.layout_node(
+                "",
+                Some(row),
+                LayoutKind::Container,
+                NONE,
+                site(&[(StylePropId::WIDTH, px(90))]),
+            )?;
+            let button = t.layout_node("", Some(row), LayoutKind::ButtonBox, NONE, tile(px(90)))?;
+            let caption = t.layout_node(
+                "Cell",
+                Some(button),
+                LayoutKind::Text,
+                NONE,
+                site(&[
+                    (StylePropId::POSITION, StyleValue::Keyword(2)),
+                    (StylePropId::LEFT, px(4)),
+                    (StylePropId::TOP, px(6)),
+                ]),
+            )?;
+            Ok((button, caption))
+        })
+        .unwrap();
+    assert_eq!(rect(&s, button), in_px(90, 0, 90, 96));
+    let label = rect(&s, caption);
+    assert_eq!((label.x, label.y), (4 * 64, 6 * 64));
+    assert!(label.width > 0 && label.height > 0);
+    assert!(s.glyph_lines(caption).is_some());
+    // A static button cannot supply the caption's containing block.
+    let unpositioned = site(&[(StylePropId::WIDTH, px(90)), (StylePropId::HEIGHT, px(96))]);
+    assert!(matches!(
+        s.turn(|t| t.set_layout_style(button, unpositioned)),
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::LayoutRefused(LayoutRefusalKey::Fragmentation)
+        )))
+    ));
+    assert_eq!(rect(&s, caption), label);
+}
+
+#[test]
+fn tile_caption_recomputes_its_percentage_from_the_fixed_button() {
+    let mut s = CoreSession::new(1);
+    let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
+    s.set_layout_driver(Some(exact_core_layout::driver_all_with_inline(shaper)));
+    let tile = |width| site(&[(StylePropId::WIDTH, width), (StylePropId::HEIGHT, px(96))]);
+    let (button, caption) = s
+        .turn(|t| {
+            let button = t.layout_node(
+                "",
+                None,
+                LayoutKind::ButtonBox,
+                Constraints::new(360 * 64, 120 * 64),
+                tile(px(160)),
+            )?;
+            let caption = t.layout_node(
+                "One two three",
+                Some(button),
+                LayoutKind::Text,
+                NONE,
+                site(&[(StylePropId::WIDTH, StyleValue::Percent(5000))]),
+            )?;
+            Ok((button, caption))
+        })
+        .unwrap();
+    assert_eq!(rect(&s, caption).width, 80 * 64);
+    s.turn(|t| t.set_layout_style(button, tile(px(100))))
+        .unwrap();
+    assert_eq!(rect(&s, caption).width, 50 * 64);
+    assert!(matches!(
+        s.turn(|t| t.set_layout_style(button, tile(StyleValue::Auto))),
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::LayoutRefused(LayoutRefusalKey::Fragmentation)
+        )))
+    ));
+    assert_eq!(rect(&s, caption).width, 50 * 64);
 }

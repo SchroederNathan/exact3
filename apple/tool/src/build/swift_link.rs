@@ -2,9 +2,250 @@
 //! helpers extracted from `build.rs`.
 use super::*;
 
+impl swift_hooks::SwiftHooks {
+    pub(super) fn select_foreground_blur(
+        &self,
+        plan: &exact_plan::Plan,
+        universal: bool,
+        out: &mut String,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        if universal || exact_core_link::plan_uses_foreground_blur(plan) {
+            sources.push(root().join("apple/foreground/ForegroundBlur.swift"));
+            if self.tier2_text {
+                sources.push(root().join("apple/foreground/BlurredGlyphTextView.swift"));
+            } else {
+                out.push_str("@MainActor @inline(__always) func foregroundGlyphType(_ base: UIView.Type) -> UIView.Type { base }\n");
+            }
+            out.push_str("@MainActor func foregroundTextType(_ host: SessionView, _ id: UInt32, _ base: UIView.Type) -> UIView.Type { host.blurLabelType(id, base) }\n@MainActor func applyForegroundBlur(_ host: SessionView, _ id: UInt32) { host.configureBlurLabel(id) }\n");
+        } else {
+            out.push_str("@MainActor @inline(__always) func foregroundTextType(_ host: SessionView, _ id: UInt32, _ base: UIView.Type) -> UIView.Type { base }\n@MainActor @inline(__always) func applyForegroundBlur(_ host: SessionView, _ id: UInt32) {}\n");
+        }
+    }
+}
+
+pub(super) fn text_sources(
+    sources: &mut Vec<PathBuf>,
+    text_styles: bool,
+    typography: bool,
+    plan: &exact_plan::Plan,
+    reloadable: bool,
+) {
+    if text_styles {
+        sources.extend(
+            ["TextStyle", "TextMeasurement"]
+                .map(|name| root().join(format!("apple/swift/{name}.swift"))),
+        );
+        let sizing = if typography {
+            "TextMeasureTypography"
+        } else {
+            "TextMeasureLabel"
+        };
+        sources.push(root().join(format!("apple/swift/{sizing}.swift")));
+    }
+    if typography {
+        sources.push(root().join("apple/swift/Typography.swift"));
+        if reloadable
+            || plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_schema::StyleId::TextBoxTrim as u16
+            })
+        {
+            sources.push(root().join("apple/swift/TextBox.swift"));
+        }
+    }
+}
+
+pub(super) const SLIDER_HOOKS: &str = "\
+@MainActor @inline(__always) func sliderViewType(_ view: SessionView, _ kind: UInt32) -> UIView.Type? { kind == SceneKind.range.rawValue ? SceneSlider.self : nil }
+@MainActor @inline(__always) func sliderFaceHook(_ view: SessionView, _ id: UInt32) { view.syncSliderFace(id) }
+";
+
+pub(super) const REFRESH_HOOKS: &str = "\
+@MainActor @inline(__always) func refreshFaceHook(_ view: SessionView, _ id: UInt32) { view.syncRefresh(id) }
+@MainActor @inline(__always) func flushPendingBeginRefreshingHook(_ view: SessionView) { view.flushPendingBeginRefreshing() }
+@MainActor @inline(__always) func beginRefreshPostedTurnHook(_ view: SessionView) -> UInt64 { view.beginRefreshPostedTurn() }
+@MainActor @inline(__always) func reconcileRefreshHost(_ view: SessionView, _ turn: UInt64) { view.reconcileRefresh(completedTurn: turn) }
+@MainActor @inline(__always) func retireRefreshHook(_ view: SessionView, _ id: UInt32, _ child: UIView, _ keepingDisplay: Bool) { view.retireRefresh(id, child, keepingDisplay: keepingDisplay) }
+@MainActor @inline(__always) func resetRecycledRefreshHook(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledRefresh(id, child) }
+@MainActor @inline(__always) func closeRefreshHost(_ view: SessionView) { view.detachRefreshHost() }
+";
+
+/// `Switch.swift`'s hooks. The nearest authored `accent-color` tints the on track, and
+/// `auto` keeps the system's; a product without colour scopes reads none.
+pub(super) fn switch_hooks(colour_scopes: bool) -> String {
+    let accent = if colour_scopes {
+        "var at = Int64(id); while at >= 0 { if let scope: ExactSceneColourScope = snapshot.row(UInt32(at), .colourscope), let accent = SceneScopeAccent(rawValue: scope.accent), accent != .inherit { return accent == .rgba ? packedControlColour(scope.light, scope.dark) : nil }; at = snapshot.parent(at) }; return nil"
+    } else {
+        "nil"
+    };
+    format!(
+        "@MainActor @inline(__always) func switchViewType(_ view: SessionView) -> UIView.Type? {{ SceneSwitch.self }}
+@MainActor @inline(__always) func makeSwitchViewHook(_ view: SessionView, _ type: UIView.Type) -> UIView? {{ guard type == SceneSwitch.self else {{ return nil }}; let s = SceneSwitch(); s.host = view; return s }}
+@MainActor @inline(__always) func switchFaceHook(_ view: SessionView, _ id: UInt32) {{ view.syncSwitchFace(id) }}
+extension SessionView {{ func switchAccent(_ snapshot: Snapshot, _ id: UInt32) -> UIColor? {{ {accent} }} }}
+"
+    )
+}
+
+#[derive(Default)]
+pub(super) struct OptInHosts {
+    pub video: bool,
+    pub native_views: bool,
+    pub select_control: bool,
+    pub slider: bool,
+    pub switch_control: bool,
+    pub date_picker: bool,
+    pub material: bool,
+    pub box_shadow: bool,
+    pub uses_transform: bool,
+    pub transform: bool,
+    pub scroll_edge: bool,
+    pub refresh: bool,
+    pub motion: bool,
+    pub native_tab_bar: bool,
+    pub custom_fonts: bool,
+    pub app_fonts: Vec<String>,
+}
+
+pub(super) fn select_opt_in_hosts(
+    plan: &exact_plan::Plan,
+    app_dir: &Path,
+    canvas: bool,
+    resident: bool,
+    dynamic_core: bool,
+    sources: &mut Vec<PathBuf>,
+) -> Result<OptInHosts> {
+    let uses_video = exact_core_link::plan_uses_video(plan);
+    if canvas && uses_video {
+        return Err("plans combining Canvas and <video> are not yet supported on Apple".into());
+    }
+    let video = !canvas && (resident || uses_video);
+    if video {
+        sources.push(root().join("apple/video/VideoView.swift"));
+        if resident
+            || plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_schema::PropId::Controls as u16
+                    && exact_core_plan::literal_value(plan, &b)
+                        != Some(exact_plan::Value::Bool(false))
+            })
+        {
+            sources.push(root().join("apple/video/PlaybackControls.swift"));
+        }
+    }
+    let (native_views, app_native_sources) = native_views::select(plan, app_dir, canvas, resident)?;
+    if native_views {
+        sources.push(root().join("apple/native-views/NativeViewHost.swift"));
+        sources.extend(app_native_sources);
+    }
+    let select_control = crate::selection::select_control(plan, canvas, resident || dynamic_core);
+    if select_control {
+        sources.push(root().join("apple/swift/Select.swift"));
+    }
+    let slider = crate::selection::slider(plan, canvas, resident || dynamic_core);
+    if slider {
+        sources.push(root().join("apple/swift/Slider.swift"));
+    }
+    let switch_control = crate::selection::switch_control(plan, canvas, resident || dynamic_core);
+    if switch_control {
+        sources.push(root().join("apple/swift/Switch.swift"));
+    }
+    let date_picker =
+        !canvas && (resident || dynamic_core || crate::selection::native(plan, "Date"));
+    if date_picker {
+        sources.push(root().join("apple/swift/DatePicker.swift"));
+    }
+    let uses_material = exact_core_link::plan_uses_material(plan);
+    if canvas && uses_material {
+        return Err(
+            "plans combining Canvas and native glass/materials are not yet supported on Apple"
+                .into(),
+        );
+    }
+    let material = !canvas && (resident || uses_material);
+    if material {
+        sources.push(root().join("apple/glass/GlassHost.swift"));
+    }
+    let uses_transform = crate::selection::uses_box_transforms(plan);
+    let (box_shadow, transform, scroll_edge) = swift_hooks::window_hooks::attach_effect_hosts(
+        plan,
+        canvas,
+        resident,
+        dynamic_core,
+        uses_transform,
+        sources,
+    );
+    let motion = super::motion::select(plan, canvas, resident, dynamic_core, sources)?;
+    let uses_refresh = exact_core_link::plan_uses_refresh(plan);
+    if canvas && uses_refresh {
+        return Err(
+            "plans combining Canvas and pull-to-refresh are not yet supported on Apple".into(),
+        );
+    }
+    let refresh = !canvas && (resident || dynamic_core || uses_refresh);
+    if refresh {
+        sources.push(root().join("apple/refresh/RefreshHost.swift"));
+    }
+    let uses_native_tab_bar = exact_core_link::plan_uses_native_tab_bar(plan);
+    if canvas && uses_native_tab_bar {
+        return Err(
+            "plans combining Canvas and native UITabBarController are not yet supported on Apple"
+                .into(),
+        );
+    }
+    let native_tab_bar = !canvas && (resident || uses_native_tab_bar);
+    if native_tab_bar {
+        sources.push(root().join("apple/tabs/TabBarHost.swift"));
+    }
+    let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app_dir, plan);
+    let uses_custom_fonts = !app_fonts.is_empty()
+        || exact_core_link::plan_uses_custom_fonts(plan)
+        || exact_core_link::plan_uses_font_typography(plan);
+    let custom_fonts = resident || dynamic_core || uses_custom_fonts;
+    if custom_fonts {
+        sources.push(root().join("apple/fonts/FontsHost.swift"));
+    }
+    Ok(OptInHosts {
+        video,
+        native_views,
+        select_control,
+        slider,
+        switch_control,
+        date_picker,
+        material,
+        box_shadow,
+        uses_transform,
+        transform,
+        scroll_edge,
+        refresh,
+        motion,
+        native_tab_bar,
+        custom_fonts,
+        app_fonts,
+    })
+}
+
+/// Resident templates and the reference executable have no per-app deployment target.
+pub(super) fn deployment_target(
+    simulator: bool,
+    app: Option<&contract::Manifest>,
+) -> Result<(String, String)> {
+    const FLOOR: &str = "16.0";
+    let minimum_os = match app {
+        Some(manifest) => exact_apple_stamp::plist::minimum_os(manifest, Some(FLOOR))
+            .map_err(|error| error.to_string())?,
+        None => FLOOR.into(),
+    };
+    let suffix = if simulator { "-simulator" } else { "" };
+    Ok((format!("arm64-apple-ios{minimum_os}{suffix}"), minimum_os))
+}
+
 pub(super) struct SwiftLinkInputs<'a> {
+    pub clipboard_writer: bool,
     pub app: &'a str,
     pub app_dir: &'a Path,
+    pub manifest: &'a contract::Manifest,
     pub out: &'a Path,
     pub bundle: &'a Path,
     pub executable: &'a Path,
@@ -12,6 +253,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub sdk_name: &'a str,
     pub sdk: &'a str,
     pub triple: &'a str,
+    pub minimum_os: &'a str,
     pub swift_cache_root: &'a Path,
     pub archive_root: &'a Path,
     pub options: Options,
@@ -30,6 +272,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub probe: Option<origin_product::Probe<'a>>,
     pub selected_inputs: Option<captured_inputs::CapturedInputs>,
     pub app_worlds: &'a BTreeMap<String, String>,
+    pub two_contacts: bool,
     pub delivery_json: Option<&'a [u8]>,
     pub auth: Option<&'a str>,
     pub own: &'a core_product::Selected,
@@ -38,9 +281,15 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub video: bool,
     pub native_views: bool,
     pub select_control: bool,
+    pub slider: bool,
+    pub switch_control: bool,
+    pub date_picker: bool,
     pub material: bool,
     pub box_shadow: bool,
     pub transform: bool,
+    pub scroll_edge: bool,
+    pub refresh: bool,
+    pub motion: bool,
     pub native_tab_bar: bool,
     pub custom_fonts: bool,
     pub app_fonts: &'a [String],
@@ -146,6 +395,7 @@ pub(super) fn compile_and_link(
         &root(),
         ctx.app_worlds,
         ctx.selected_inputs.is_some(),
+        ctx.two_contacts,
         &mut bridge,
         &mut sources,
     );
@@ -170,6 +420,18 @@ pub(super) fn compile_and_link(
     ]);
     args.push(ctx.out.join("Bridge.h").display().to_string());
     source_paths(&mut args, ctx.out, ctx.sdk);
+    if ctx.clipboard_writer {
+        super::clipboard::attach(
+            ctx.out,
+            ctx.sdk,
+            ctx.triple,
+            ctx.swift_cache_root,
+            &mut args,
+        )?;
+    }
+    if ctx.native_views {
+        native_views::link_frameworks(ctx.app_dir, ctx.sdk_name, ctx.bundle, &mut args)?;
+    }
     for directory in [ctx.out.to_path_buf(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
@@ -466,7 +728,7 @@ fn link_and_finalize(
                 ctx.options,
                 ctx.archive_root,
                 (&catalogue, target, piece),
-                ctx.test_identifiers || ctx.text_styles || ctx.navigation,
+                ctx.clipboard_writer || ctx.test_identifiers || ctx.text_styles || ctx.navigation,
             )?
         };
         if !archive.is_file() {
@@ -580,6 +842,17 @@ fn link_and_finalize(
         )
         .into());
     }
+    if !ctx.slider && symbols.contains("SceneSlider") {
+        return Err("an app without a range control links Slider.swift".into());
+    }
+    if !ctx.switch_control && symbols.contains("SceneSwitch") {
+        return Err(
+            "an app without a switch reaches SceneSwitch; select Switch.swift only by use".into(),
+        );
+    }
+    if !ctx.date_picker && symbols.contains("SceneDatePicker") {
+        return Err("an app without date inputs reaches SceneDatePicker".into());
+    }
     if !ctx.video && !video_roots.is_empty() {
         return Err(format!("an app without video reaches {video_roots:?}; select VideoView.swift and AVFoundation only by use").into());
     }
@@ -609,7 +882,31 @@ fn link_and_finalize(
         .filter(|name| symbols.contains(name))
         .collect();
     if !ctx.transform && !transform_roots.is_empty() {
-        return Err(format!("an app without translate reaches {transform_roots:?}; select TransformHost.swift only by use").into());
+        return Err(format!("an app without box transforms reaches {transform_roots:?}; select TransformHost.swift only by use").into());
+    }
+    let scroll_edge_roots: Vec<&str> = ["ScrollEdgeHost"]
+        .into_iter()
+        .filter(|name| symbols.contains(name))
+        .collect();
+    if !ctx.scroll_edge && !scroll_edge_roots.is_empty() {
+        return Err(format!("an app without scroll-edge effects reaches {scroll_edge_roots:?}; select ScrollEdgeHost.swift only by use").into());
+    }
+    let refresh_roots: Vec<&str> = ["RefreshHost", "UIRefreshControl"]
+        .into_iter()
+        .filter(|name| symbols.contains(name))
+        .collect();
+    if !ctx.refresh && !refresh_roots.is_empty() {
+        return Err(format!(
+            "an app without pull-to-refresh reaches {refresh_roots:?}; select RefreshHost.swift only by use"
+        )
+        .into());
+    }
+    let motion_roots: Vec<&str> = ["MotionHost", "MotionPose", "MotionWire"]
+        .into_iter()
+        .filter(|name| symbols.contains(name))
+        .collect();
+    if !ctx.motion && !motion_roots.is_empty() {
+        return Err(format!("an app without press feedback or keyframe animations reaches {motion_roots:?}; select MotionHost.swift, MotionKeyframes.swift, and MotionWire.swift only by use").into());
     }
     let tab_bar_roots: Vec<&str> = ["TabBarHost", "UITabAccessory"]
         .into_iter()
@@ -659,13 +956,19 @@ fn link_and_finalize(
             sites_symbol: sites_symbol.as_str(),
         },
     )?;
-    let plist = ctx.own.named(publication::plist_for_app(
+    let mut opts = publication::plist_options(
         ctx.identifier,
+        "Hello",
         ctx.images,
         !ctx.app_worlds.is_empty(),
         ctx.multiple_scenes,
         ctx.app_fonts.to_vec(),
-    ));
+        ctx.manifest,
+    );
+    opts.minimum_os = ctx.minimum_os.to_owned();
+    let plist = ctx
+        .own
+        .named(exact_apple_stamp::plist::render_info_plist(&opts));
     Ok(Some(publication::finalize_bundle(
         ctx.out,
         ctx.bundle.to_path_buf(),
@@ -695,3 +998,13 @@ pub(super) fn entitle_simulator_native_views(
 #[cfg(test)]
 #[path = "swift_link_tests.rs"]
 mod tests;
+
+impl CapturedInputs {
+    pub fn prefix(self) -> &'static str {
+        "exact_clock_shown_"
+    }
+
+    pub fn image_prefix(self) -> &'static str {
+        "exact_images_clock_shown_"
+    }
+}

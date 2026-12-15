@@ -54,14 +54,21 @@ const FORBIDDEN_GLOBALS: &[&str] = &[
 pub(crate) struct AppModule {
     /// Emitted asset path (e.g. `"assets/app.<hash12>.mjs"`) when an ESM carrier is active.
     pub(crate) asset_path: String,
-    /// Declared app-source names backed by `app.ts`.
+    /// Local names backed by app.ts or a typed package operation.
     pub(crate) exports: BTreeSet<String>,
     assets: BTreeMap<String, Vec<u8>>,
 }
 
 impl AppModule {
+    pub(crate) fn attach(mut self, plan: &mut Plan, assets: &mut BTreeMap<String, Vec<u8>>) {
+        self.exports
+            .extend(plan.facts.modules.data_operations(plan));
+        assets.append(&mut self.assets);
+        plan.facts.app_module = self;
+    }
+
     pub(crate) fn enabled(&self) -> bool {
-        !self.asset_path.is_empty()
+        !self.asset_path.is_empty() || !self.exports.is_empty()
     }
 
     pub(crate) fn has_source(&self, name: &str) -> bool {
@@ -74,7 +81,7 @@ pub(crate) fn resource(plan: &Plan, row: &ResourcesRow) -> bool {
     plan.facts.app_module.enabled() && plan.facts.app_module.has_source(plan.str(row.source))
 }
 
-/// True when `plan` has any ESM-backed `app.ts` resources.
+/// True when this plan needs the ESM dispatcher.
 pub(crate) fn enabled(plan: &Plan) -> bool {
     plan.facts.app_module.enabled()
 }
@@ -777,10 +784,15 @@ fn apply_edits(
     out
 }
 
-/// Convert a Contract positional-array value expression into the JS object/value form expected by `app.ts`.
-fn encode_arg(plan: &Plan, ty: TypesId, value: &str, depth: usize) -> Result<String, String> {
+/// Express a Contract value at a JavaScript call boundary, naming record fields by their declared type.
+pub(crate) fn encode_arg(
+    plan: &Plan,
+    ty: TypesId,
+    value: &str,
+    depth: usize,
+) -> Result<String, String> {
     if depth > 32 {
-        return Err("app.ts argument type nests deeper than 32".into());
+        return Err("JavaScript argument type nests deeper than 32".into());
     }
     let row = plan.type_(ty);
     Ok(match row.kind {
@@ -797,7 +809,10 @@ fn encode_arg(plan: &Plan, ty: TypesId, value: &str, depth: usize) -> Result<Str
         TypeKind::List => {
             let elem = row.elem.ok_or("list element")?;
             let inner = encode_arg(plan, elem, "v", depth + 1)?;
-            if inner == "v" {
+            if inner == "v" && !plan.resource_pages.is_empty() {
+                // An export can sort its input. The committed page and retry cursor share it.
+                format!("({value}).slice()")
+            } else if inner == "v" {
                 value.into()
             } else {
                 format!("({value}).map(v=>{inner})")
@@ -821,28 +836,48 @@ fn encode_arg(plan: &Plan, ty: TypesId, value: &str, depth: usize) -> Result<Str
     })
 }
 
-pub(crate) fn arguments(plan: &Plan, row: &ResourcesRow) -> Result<String, String> {
-    let source_name = plan.str(row.source);
+pub(crate) fn source_arguments(
+    plan: &Plan,
+    source_name: &str,
+    args: &[String],
+) -> Result<String, String> {
     let source_row = plan
         .sources
         .iter()
         .find(|s| plan.str(s.name) == source_name)
-        .ok_or("app.ts resource source declaration")?;
-    Ok(row
+        .ok_or("missing source declaration")?;
+    if args.len() != source_row.params.len as usize {
+        return Err(format!("source {source_name} argument count"));
+    }
+    Ok(source_row
+        .params
+        .iter()
+        .zip(args)
+        .map(|(id, arg)| encode_arg(plan, plan.source_params[id.0 as usize].ty, arg, 0))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(","))
+}
+
+pub(crate) fn arguments(plan: &Plan, row: &ResourcesRow) -> Result<String, String> {
+    let args = row
         .args
         .iter()
-        .enumerate()
-        .map(|(i, arg_id)| {
-            let raw = crate::expr::expr(plan, plan.arg(arg_id).expr)?;
-            if let Some(pid) = source_row.params.iter().nth(i) {
-                let pty = plan.source_params[pid.0 as usize].ty;
-                encode_arg(plan, pty, &raw, 0)
-            } else {
+        .map(|id| {
+            let raw = crate::expr::request_expr(plan, plan.arg(id).expr)?;
+            if plan.resource_pages.is_empty() {
                 Ok(raw)
+            } else {
+                Ok(format!("pageArgument({raw})"))
             }
         })
-        .collect::<Result<Vec<_>, String>>()?
-        .join(","))
+        .collect::<Result<Vec<_>, String>>()?;
+    source_arguments(plan, plan.str(row.source), &args)
+}
+
+pub(crate) fn page_calls(plan: &Plan) -> bool {
+    plan.resource_pages
+        .iter()
+        .any(|page| resource(plan, plan.resource(page.resource)))
 }
 
 /// Emit the `resources[i]` table entry for a resource backed by `app.ts` ESM.
@@ -853,33 +888,114 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
     let initial = crate::resource::sources::resource(plan, row)?;
     let source_name = plan.str(row.source);
     let encoded_args = arguments(plan, row)?;
-    let gates = row
-        .gate
-        .iter()
-        .map(|a| crate::resource::expr(plan, plan.arg(a).expr))
-        .collect::<Result<Vec<_>, _>>()?;
+    let gates = crate::resource::sources::gates(plan, row)?;
     let decode = crate::resource::decode(plan, row.ty, "v", Some(plan.str(row.name)))?;
+    // Package calls have effects, so wait for commit even when already loaded.
+    // A page can close this gate. Calls sharing its module also need to
+    // wait for release so a loaded export cannot jump ahead of page zero.
+    let deferred = if crate::modules::resource(plan, row)
+        || page_calls(plan)
+        || !plan.resource_pages.is_empty()
+            && crate::active::walk(plan, crate::active::resource_inputs(plan, row).collect())
+                .iter()
+                .any(|step| super::reads_page(plan, step))
+    {
+        "afterPages:true,"
+    } else {
+        ""
+    };
     Ok(format!(
-        "{{appEsm:{},value:{initial},pending:false,failed:false,failure:null,active:null,args:()=>[{encoded_args}],lastKey:null,seq:0,gate:{},decode:v=>{decode},source:{}}}",
+        "{{appEsm:{},{deferred}value:{initial},pending:false,failed:false,failure:null,active:null,args:()=>[{encoded_args}],lastKey:null,seq:0,gate:{},decode:v=>{decode},source:{}}}",
         quote(source_name),
         crate::mutation::resource_gate(&gates, &initial),
         quote(source_name),
     ))
 }
 
-/// Emit the lazy ESM loader & dispatcher for `app.ts` resources (`0 B` when unused).
+/// Emit the lazy ESM dispatcher for app exports and typed package operations.
 pub(crate) fn runtime(plan: &Plan) -> String {
     if !enabled(plan) {
         return String::new();
     }
-    let url = quote(&format!("/{}", plan.facts.app_module.asset_path));
+    let module = &plan.facts.app_module;
+    let mut load = format!("import({})", quote(&format!("/{}", module.asset_path)));
+    let mut providers = Vec::new();
+    for name in &module.exports {
+        if let Some(row) = plan.module_named(name) {
+            let extension = quote(plan.str(row.extension));
+            let operation = quote(plan.str(row.declared));
+            providers.push(format!(
+                "[{}]:(...a)=>$modHost.call({extension},{operation},a).then(answer)",
+                quote(name)
+            ));
+        }
+    }
+    let has_provider = !providers.is_empty();
+    let mut dispatch = String::new();
+    if has_provider {
+        let operations = providers.join(",");
+        // Native adapters can report a refusal as an error record.
+        dispatch = format!(
+            "function answer(v){{if(typeof v?.error==='string')throw Error(v.error);return v}}\
+             const $packageCalls={{{operations}}};"
+        );
+        let package = "$modReady.then(()=>$packageCalls)";
+        if module.asset_path.is_empty() {
+            load = package.into();
+        } else {
+            dispatch.push_str(&format!(
+                "function $appLoad(name){{return Object.hasOwn($packageCalls,name)?{package}:$loadLocal();}}"
+            ));
+        }
+    }
+    let loader = if has_provider && !module.asset_path.is_empty() {
+        "$loadLocal"
+    } else {
+        "$appLoad"
+    };
+    let release = if page_calls(plan) {
+        concat!(
+            "const byIndex=new Map(jobs.map(job=>[job[0],job]));",
+            "for(const [i,row]of resources.entries()){",
+            "const entry=row.active;",
+            "if(row.pageLimit&&entry?.request.pageArgs&&!entry.started)releasePageApp(entry);",
+            "const job=byIndex.get(i);if(!job)continue;",
+            "const [,seq,fnName,args,prom]=job;"
+        )
+    } else {
+        "for(const [i,seq,fnName,args,prom]of jobs){"
+    };
+    let (selection, indices) = if plan.resource_pages.is_empty() {
+        ("", "let i=0;i<resources.length;i++")
+    } else {
+        (
+            ",only",
+            "const i of only===undefined?resources.keys():[only]",
+        )
+    };
+    let (ready, before_import, before_call) = if plan.resource_pages.is_empty() && !has_provider {
+        ("", "", "")
+    } else {
+        (
+            "&&!row.afterPages",
+            "if(!prom&&(hidden||resources[i]?.seq!==seq))continue;",
+            "if(hidden||resources[i]?.seq!==seq)return;",
+        )
+    };
+    let member = if crate::resource::sources::keyed(plan) {
+        "familyRows(resources[row.family]);"
+    } else {
+        ""
+    };
+    // Rollback replaces the pending row. Mark its spent answer before the recovery snapshot.
     format!(
-        "let $appMod=null,$appModP=null,$appSeq=0,$appPending=[];\
-         function $appLoad(){{return $appMod?Promise.resolve($appMod):($appModP??=import({url}).then(m=>($appMod=m)).catch(e=>{{$appModP=null;throw e;}}));}}\
-         function appEsmSync(clear=true){{\
+        "function $appMessage(e){{try{{return String(e?.message??e)}}catch{{return 'module failure'}}}}\
+         let $appMod=null,$appModP=null,$appSeq=0,$appPending=[];\
+         {dispatch}function {loader}(){{return $appMod?Promise.resolve($appMod):($appModP??={load}.then(m=>($appMod=m)).catch(e=>{{$appModP=null;throw e;}}));}}\
+         function appEsmSync(clear=true{selection}){{\
            if(clear)$appPending=[];\
            let esmChanged=false;\
-           for(let i=0;i<resources.length;i++){{\
+           for({indices}){{\
              const row=resources[i];\
              if(!row.appEsm)continue;\
              const enabled=row.gate();\
@@ -888,14 +1004,14 @@ pub(crate) fn runtime(plan: &Plan) -> String {
              if(row.enabled&&!forced.has(i)&&row.lastKey===key)continue;\
              esmChanged=true;row.enabled=true;row.lastKey=key;\
              const seq=row.seq=++$appSeq,fnName=row.appEsm;\
-             if($appMod){{\
+             if($appMod{ready}){{\
                try{{\
                  const fn=$appMod[fnName];\
                  if(typeof fn!=='function')throw Error('missing export '+fnName);\
                  const out=fn(...args);\
                  if(out&&typeof out.then==='function'){{row.pending=true;row.failed=false;row.failure=null;$appPending.push([i,seq,fnName,null,out]);}}\
-                 else{{try{{row.value=row.decode(out);row.pending=false;row.failed=false;row.failure=null;}}catch(de){{row.pending=false;row.failed=true;row.failure=['shape',fnName+': '+de.message,''];}}}}\
-               }}catch(e){{row.pending=false;row.failed=true;row.failure=['error',fnName+': '+String(e?.message??e),''];}}\
+                 else{{try{{row.value=row.decode(out);row.pending=false;row.failed=false;row.failure=null;}}catch(de){{row.pending=false;row.failed=true;row.failure=['shape',fnName+': '+$appMessage(de),''];}}}}\
+               }}catch(e){{row.pending=false;row.failed=true;row.failure=['error',fnName+': '+$appMessage(e),''];}}\
              }}else{{\
                row.pending=true;row.failed=false;row.failure=null;\
                $appPending.push([i,seq,fnName,args,null]);\
@@ -905,9 +1021,24 @@ pub(crate) fn runtime(plan: &Plan) -> String {
          }}\
          function appEsmRelease(){{\
            const jobs=$appPending;$appPending=[];\
-           for(const [i,seq,fnName,args,prom]of jobs){{\
-             const settle=(ok,val)=>{{const cur=resources[i];if(hidden||!cur||cur.seq!==seq)return;turn(()=>{{const r0=resources[i];if(!r0||r0.seq!==seq)return;r0.pending=false;if(ok){{try{{r0.value=r0.decode(val);r0.failed=false;r0.failure=null;}}catch(e){{r0.failed=true;r0.failure=['shape',fnName+': '+e.message,''];}}}}else{{r0.failed=true;r0.failure=['error',fnName+': '+String(val?.message??val),''];}}}});}};\
-             (prom||$appLoad().then(m=>{{const fn=m[fnName];if(typeof fn!=='function')throw Error('missing export '+fnName);return fn(...args);}})).then(v=>settle(true,v),e=>settle(false,e));\
+           {release}\
+             {before_import}\
+             const settle=(ok,val)=>{{\
+               const cur=resources[i];if(hidden||!cur||cur.seq!==seq)return;\
+               const verdict=turn(()=>{{\
+                 cur.pending=false;\
+                 if(ok){{\
+                   try{{cur.value=cur.decode(val);cur.failed=false;cur.failure=null;}}\
+                   catch(e){{cur.failed=true;cur.failure=['shape',fnName+': '+$appMessage(e),''];}}\
+                 }}else{{cur.failed=true;cur.failure=['error',fnName+': '+$appMessage(val),''];}}\
+               }});\
+               const row=resources[i];\
+               if(verdict==='CommitRefused'&&!hidden&&row?.seq===seq){{\
+                 row.pending=false;row.failed=true;row.failure=['error',$appMessage(turn.error),''];\
+                 {member}turn(()=>{{}});\
+               }}\
+             }};\
+             (prom||$appLoad(fnName).then(m=>{{{before_call}const fn=m[fnName];if(typeof fn!=='function')throw Error('missing export '+fnName);return fn(...args);}})).then(v=>settle(true,v),e=>settle(false,e));\
            }}\
          }}"
     )
@@ -928,11 +1059,22 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                 "function gates(){",
                 "function gates(){$appPending=[];",
             )?;
-            runtime = runtime.replacen(
-                "forced.clear();",
-                "if(appEsmSync(false))changed=true;forced.clear();",
-                1,
-            );
+            if plan.resource_pages.is_empty() {
+                runtime = runtime.replacen(
+                    "forced.clear();",
+                    "if(appEsmSync(false))changed=true;forced.clear();",
+                    1,
+                );
+            } else {
+                runtime = replace(
+                    &runtime,
+                    "resources.forEach((f,family)=>{",
+                    concat!(
+                        "resources.forEach((f,family)=>{",
+                        "if(f.appEsm){if(appEsmSync(false,family))changed=true;forced.delete(family);return;}"
+                    ),
+                )?;
+            }
             if runtime.contains("r.entries||r.platform") {
                 runtime = replace(
                     &runtime,
@@ -940,24 +1082,19 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                     "r.entries||r.platform||r.appEsm",
                 )?;
             }
-        } else {
-            if runtime.contains("r.enabled=enabled;r.pending=enabled;") {
-                runtime = replace(
-                    &runtime,
-                    "r.enabled=enabled;r.pending=enabled;",
-                    "if(r.appEsm)continue;r.enabled=enabled;r.pending=enabled;",
-                )?;
-            }
-            if runtime.contains("resources.forEach((r,index)=>{if(!r.enabled)") {
-                runtime = replace(
-                    &runtime,
-                    "resources.forEach((r,index)=>{if(!r.enabled)",
-                    "resources.forEach((r,index)=>{if(r.appEsm)return;if(!r.enabled)",
-                )?;
-            }
-            if runtime.contains("forced.clear();}") {
-                runtime = runtime.replacen("forced.clear();}", "appEsmSync();forced.clear();}", 1);
-            }
+        } else if crate::routes::repeat_page_gates(plan) {
+            // Each module settles in dependency order alongside HTTP rows.
+            runtime = replace(
+                &runtime,
+                "do{changed=false;for(const [index,r]of resources.entries()){",
+                concat!(
+                    "$appPending=[];do{changed=false;",
+                    "for(const [index,r]of resources.entries()){",
+                    "if(r.appEsm){if(appEsmSync(false,index))changed=true;forced.delete(index);continue;}"
+                ),
+            )?;
+        } else if runtime.contains("forced.clear();}") {
+            runtime = runtime.replacen("forced.clear();}", "appEsmSync();forced.clear();}", 1);
         }
         runtime = replace(
             &runtime,
@@ -972,8 +1109,20 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
 }
 
 /// Wire `appEsmSync()` into routed `routeGates()` in `head` when present.
-pub(crate) fn wire_route_gates(mut head: String) -> String {
+pub(crate) fn wire_route_gates(mut head: String, repeat: bool) -> String {
     if head.contains("function routeGates(") {
+        if repeat {
+            return head
+                .replacen("function routeGates(){", "function routeGates(){$appPending=[];", 1)
+                .replacen(
+                    "for(const [index,row]of resources.entries()){",
+                    concat!(
+                        "for(const [index,row]of resources.entries()){",
+                        "if(row.appEsm){if(appEsmSync(false,index))changed=true;forced.delete(index);continue;}"
+                    ),
+                    1,
+                );
+        }
         head = head.replacen(
             "for(const [index,row]of resources.entries()){",
             "for(const [index,row]of resources.entries()){if(row.appEsm)continue;",
@@ -996,9 +1145,4 @@ pub(crate) fn admit_resources(plan: &exact_plan::Plan, names: &[String]) -> Resu
         crate::resource::sources::resource(&wrapped, &member)?;
     }
     Ok(())
-}
-
-/// Build-time helper: collect emitted ESM asset into the publication's `assets` map.
-pub(crate) fn attach_asset(plan: &Plan, assets: &mut BTreeMap<String, Vec<u8>>) {
-    assets.extend(plan.facts.app_module.assets.clone());
 }

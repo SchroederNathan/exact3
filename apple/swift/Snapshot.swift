@@ -1,4 +1,4 @@
-import UIKit
+import Foundation
 
 final class Revision: SceneRevision {
   let raw: UnsafeMutableRawPointer
@@ -110,6 +110,7 @@ final class Snapshot {
   func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
   #if APPEARANCE
     func tier(_ n: ExactSceneNode) -> SceneTier {
+      if n.flags & SceneFlag.stickyTopHeader != 0 { return .view }
       let base = n.tier { table in
         guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
           return false
@@ -132,16 +133,37 @@ final class Snapshot {
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee
   }
+  #if SNAP
+    private(set) var snapAreas = SnapAreas()
+    private func updateSnapAreas(_ revision: Revision) { snapAreas.apply(revision) }
+  #else
+    @inline(__always) private func updateSnapAreas(_ revision: Revision) {}
+  #endif
+  func updateGrid(_ revision: Revision, _ scale: CGFloat, _ geometry: inout [UInt32]) {
+    var count = 0
+    let changed = geometry.withUnsafeBufferPointer {
+      exact_snapshot_grid_update(raw, revision.raw, scale, $0.baseAddress, $0.count, &count)
+    }
+    if count > 0 { geometry.append(contentsOf: UnsafeBufferPointer(start: changed, count: count)) }
+  }
+  func pixelRect(_ box: CGRect, in parent: Int64) -> CGRect {
+    let r = exact_snapshot_pixel_rect(
+      raw, parent,
+      ExactPixelRect(x: box.origin.x, y: box.origin.y, width: box.width, height: box.height))
+    return CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
+  }
   func apply(_ revision: Revision) throws {
     guard exact_snapshot_apply(raw, revision.raw) else {
       throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
     }
+    updateSnapAreas(revision)
   }
   #if DEVELOPMENT && COLOUR_SCOPES
     func applyMeasuring(_ revision: Revision, _ work: inout [Int]) throws {
       guard exact_snapshot_apply_measured(raw, revision.raw, &work) else {
         throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
       }
+      updateSnapAreas(revision)
     }
   #endif
   deinit { exact_snapshot_free(raw) }

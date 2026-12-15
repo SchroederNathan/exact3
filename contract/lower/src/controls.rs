@@ -62,6 +62,177 @@ fn canonical_type_expr(value: &Expr) -> Option<Expr> {
     }
 }
 
+fn material_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "backgroundMaterial" | "glassGroup" | "glassInteractive" | "-exact-glass-tint"
+    )
+}
+
+/// A backdrop sits behind a box's children. A leaf paints on its own layer,
+/// beneath any backdrop inserted as a child (LLP 1053.000).
+pub(crate) fn check_material_placement(
+    tag: &str,
+    kind: NodeType,
+    attrs: &[contract_syntax::Attr],
+) -> Result<(), LowerError> {
+    if matches!(
+        kind,
+        NodeType::Text | NodeType::Image | NodeType::Canvas | NodeType::Video
+    ) {
+        if let Some(attr) = attrs.iter().find(|a| material_attribute(&a.name)) {
+            let id = if attr.name == "glassGroup" {
+                "lower-glass-group"
+            } else {
+                "lower-material-placement"
+            };
+            return err(
+                id,
+                format!(
+                    "Move `{}` from `{tag}` to an enclosing `box`, `row` or `column`.",
+                    attr.name
+                ),
+                attr.span,
+            );
+        }
+    }
+    let Some(group) = attrs.iter().find(|a| a.name == "glassGroup") else {
+        return Ok(());
+    };
+    let refuse = |why: &str| {
+        err(
+            "lower-glass-group",
+            format!("`glassGroup` {why}"),
+            group.span,
+        )
+    };
+    if let Some(m) = attrs
+        .iter()
+        .find(|a| a.name == "backgroundMaterial" || a.name == "backdrop-filter")
+    {
+        return refuse(&format!(
+            "and `{}` on one element: the group's glass would fuse with the element's own; put the group on the parent",
+            m.name
+        ));
+    }
+    let scrolls = super::overflow::Overflow::of(attrs, "visible").may_scroll();
+    if kind.scrolls_by_default() || scrolls {
+        return refuse("on an element that scrolls: put the group on a child inside the scroll");
+    }
+    Ok(())
+}
+
+pub(crate) fn check_link_interactions(
+    tag: &str,
+    kind: NodeType,
+    attrs: &[contract_syntax::Attr],
+) -> Result<(), LowerError> {
+    if let Some(a) = attrs.iter().find(|a| {
+        matches!(
+            a.name.as_str(),
+            "draggable"
+                | "dataTransfer"
+                | "dragstart"
+                | "dragend"
+                | "-exact-lift-shape"
+                | "-exact-lift-background"
+        )
+    }) {
+        if tag != "link"
+            || !["href", "draggable", "dataTransfer"]
+                .iter()
+                .all(|name| attrs.iter().filter(|a| a.name == *name).count() == 1)
+        {
+            return err(
+                "lower-attr-tag",
+                "use draggable and dataTransfer together on a link with an href",
+                a.span,
+            );
+        }
+    }
+    if let Some(first) = attrs
+        .iter()
+        .find(|a| matches!(a.name.as_str(), "dropAccept" | "dropReject"))
+    {
+        if !matches!(
+            kind,
+            NodeType::View | NodeType::Pressable | NodeType::ScrollView | NodeType::List
+        ) {
+            return err(
+                "lower-attr-tag",
+                "put dropAccept on a container, link, scroll view or list",
+                first.span,
+            );
+        }
+        let count = |name: &str| attrs.iter().filter(|a| a.name == name).count();
+        if count("drop") != 1 || count("dropAccept") != 1 || count("dropReject") > 1 {
+            return err(
+                "lower-attr-tag",
+                "use dropAccept with one drop handler and at most one dropReject list",
+                first.span,
+            );
+        }
+        let accept = attrs.iter().find(|a| a.name == "dropAccept").unwrap();
+        if !matches!(&accept.value, Expr::Str(t, _) if t.strip_prefix("x-exact/").is_some_and(|s|
+            !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._+".contains(&b))))
+        {
+            return err(
+                "lower-attr-value",
+                "use one literal local type such as x-exact/landmark",
+                accept.span,
+            );
+        }
+    }
+    let Some(request) = attrs.iter().find(|a| a.name == "springload") else {
+        return Ok(());
+    };
+    if tag != "link" || !attrs.iter().any(|a| a.name == "href") {
+        return err(
+            "lower-attr-tag",
+            "use springload on a link with an href",
+            request.span,
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_search_results(
+    tag: &str,
+    parent: Option<&str>,
+    attrs: &[contract_syntax::Attr],
+) -> Result<(), LowerError> {
+    let Some(request) = attrs.iter().find(|a| a.name == "searchResultsPlacement") else {
+        return Ok(());
+    };
+    let value = |key: &str| attrs.iter().find(|a| a.name == key).map(|a| &a.value);
+    if tag != "input"
+        || parent != Some("header")
+        || !matches!(value("type"), Some(Expr::Str(kind, _)) if kind == "search")
+    {
+        return err(
+            "lower-attr-tag",
+            "use searchResultsPlacement on a header’s input type=\"search\"",
+            request.span,
+        );
+    }
+    if !value("aria-controls").is_some_and(|v| !matches!(v, Expr::Str(s, _) if s.trim().is_empty()))
+    {
+        return err(
+            "lower-attr-tag",
+            "searchResultsPlacement needs aria-controls naming the results container",
+            request.span,
+        );
+    }
+    if !matches!(&request.value, Expr::Str(s, _) if s == "detail") {
+        return err(
+            "lower-attr-value",
+            "use searchResultsPlacement=\"detail\" or omit it for local results",
+            request.span,
+        );
+    }
+    Ok(())
+}
+
 /// @ref LLP 1141.002 D1 — `rel` has HTML's meaning on a `link` or `form`,
 /// and on a tab, where `search` names the app's search tab; anywhere else it
 /// is refused. `role="search"` on a tab (a control that names a panel) is
@@ -442,7 +613,10 @@ pub(crate) fn range_attrs(
                 // other number is written at run time.
                 let value = match super::values::numeric_literal(&a.value) {
                     Some(n) => Expr::Str(exact_num::js(n), a.value.span()),
-                    None => Expr::Call("toString".into(), vec![a.value.clone()], a.value.span()),
+                    None => Expr::Template(
+                        vec![contract_syntax::TemplatePart::Expr(a.value.clone())],
+                        a.value.span(),
+                    ),
                 };
                 contract_syntax::Attr { value, ..a.clone() }
             })
@@ -688,6 +862,7 @@ const NATIVE_ROWS: &[StyleId] = &[
     StyleId::Transition,
     StyleId::Animation,
     StyleId::ExitAnimation,
+    StyleId::PressHaptic,
     StyleId::PressScale,
     StyleId::PressOpacity,
     StyleId::PressOpacityTo,
@@ -807,7 +982,7 @@ impl Lowerer<'_> {
                         format!("a native button's role is `button`, `tab`, `radio`, `menuitem`, `menuitemcheckbox` or `menuitemradio`, written as a literal or a choice: {alternative}"),
                     )
                 }
-                "backgroundMaterial" | "glassGroup" | "glassInteractive" | "-exact-glass-tint" => {
+                name if material_attribute(name) => {
                     return refuse(
                         "lower-button-style-attr",
                         format!("a native button draws its own glass: no `{name}` on it (put a `glassGroup` on its parent); {alternative}"),
@@ -827,16 +1002,6 @@ impl Lowerer<'_> {
                 }
                 "flex-direction" if !literals(&a.value).is_some_and(|vs| vs.iter().all(|v| matches!(*v, "row" | "column"))) => {
                     return refuse("lower-button-style-attr", format!("a native button's `flex-direction` is `row` or `column`: {alternative}"));
-                }
-                "-exact-press-haptic" => {
-                    let kind = match &a.value {
-                        Expr::Str(k, _) if !exact_plan::HAPTIC_KINDS.contains(&k.as_str()) => {
-                            return refuse("lower-button-style-attr", "a native button plays no `-exact-press-haptic`: remove `-exact-press-haptic`".into());
-                        }
-                        Expr::Str(k, _) => k.as_str(),
-                        _ => "impact-light",
-                    };
-                    return refuse("lower-button-style-attr", format!("a native button plays no `-exact-press-haptic`: play it from its `press` action, `haptic(\"{kind}\")`; or {alternative}"));
                 }
                 "buttonStyle" => match literals(&a.value) {
                     Some(names) => {
@@ -1110,7 +1275,7 @@ fn face_counts(
                             if tag == "text" {
                                 matches!(r, StyleId::FontSize | StyleId::FontWeight | StyleId::TextColor | StyleId::WhiteSpace | StyleId::LineClamp | StyleId::TextAlign)
                             } else {
-                                matches!(r, StyleId::TintColor | StyleId::FontSize | StyleId::FontWeight | StyleId::SymbolRendering)
+                                matches!(r, StyleId::TintColor | StyleId::FontSize | StyleId::FontWeight | StyleId::SymbolRendering | StyleId::SymbolPalette)
                             }
                         }),
                         _ => false,

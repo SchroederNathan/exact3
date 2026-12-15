@@ -13,6 +13,12 @@ type FinalizeAccount<'a> = dyn FnMut(&mut Plan) -> Result<(), contract_lower::Lo
 
 type TypedHoles = std::collections::BTreeMap<(u32, u32, u32, u32), contract_types::HoleInfo>;
 
+#[derive(Default)]
+pub(crate) struct CheckedDiagnostics {
+    pub(crate) holes: TypedHoles,
+    pub(crate) texts: BTreeMap<PathBuf, std::sync::Arc<str>>,
+}
+
 pub(crate) fn compile_path_warned(
     path: &Path,
     src: &str,
@@ -35,7 +41,14 @@ pub(crate) fn compile_path_warned_in(
     warned: Option<&mut Vec<CompileError>>,
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
     compile_path_lowered(
-        cx, path, src, capture, surfaces, profile, warned, false, false, None,
+        cx,
+        path,
+        src,
+        capture,
+        surfaces,
+        profile,
+        warned,
+        PathMode::Compile(ComponentTier::Frames),
     )
     .map(ordinary)
 }
@@ -50,9 +63,9 @@ pub(crate) fn compile_path_warned_with_holes_in(
     warned: Option<&mut Vec<CompileError>>,
 ) -> (
     Result<(Plan, Option<SourceMap>), Vec<CompileError>>,
-    TypedHoles,
+    CheckedDiagnostics,
 ) {
-    let mut holes = TypedHoles::new();
+    let mut checked = CheckedDiagnostics::default();
     let res = compile_path_lowered(
         cx,
         path,
@@ -61,9 +74,7 @@ pub(crate) fn compile_path_warned_with_holes_in(
         surfaces,
         profile,
         warned,
-        false,
-        true,
-        Some(&mut holes),
+        PathMode::Check(&mut checked),
     )
     .map(|(plan, map)| {
         let plan = match plan {
@@ -72,7 +83,7 @@ pub(crate) fn compile_path_warned_with_holes_in(
         };
         (plan, map)
     });
-    (res, holes)
+    (res, checked)
 }
 
 pub(crate) fn compile_path_warned_inline(
@@ -85,9 +96,21 @@ pub(crate) fn compile_path_warned_inline(
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
     compile_path_lowered(
-        &mut cx, path, src, capture, surfaces, profile, warned, true, false, None,
+        &mut cx,
+        path,
+        src,
+        capture,
+        surfaces,
+        profile,
+        warned,
+        PathMode::Compile(ComponentTier::Inline),
     )
     .map(ordinary)
+}
+
+enum PathMode<'a> {
+    Compile(ComponentTier),
+    Check(&'a mut CheckedDiagnostics),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,29 +122,33 @@ fn compile_path_lowered(
     surfaces: bool,
     profile: contract_lower::Profile,
     warned: Option<&mut Vec<CompileError>>,
-    inline: bool,
-    port: bool,
-    mut holes_out: Option<&mut TypedHoles>,
+    mut mode: PathMode<'_>,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
     let app_root = app_root(path)?;
     // A file's syntax refusals do not stop the passes after it: they check
     // what parsed, and the refusals lead what they report (`Refused::join`).
     let mut refused = sources::Refused::default();
-    let loaded = sources::load_partial_in(cx, path, src, &app_root, &mut refused);
-    let mut own = Vec::new();
-    let compiled = loaded.and_then(|(file, sources)| {
-        let warned = warned.is_some().then_some(&mut own);
-        let target = (
-            capture,
-            surfaces,
-            profile,
-            port,
-            if inline {
-                ComponentTier::Inline
-            } else {
-                ComponentTier::Frames
-            },
+    let (loaded, mut sources) =
+        sources::load_partial_with_sources(cx, path, src, &app_root, &mut refused);
+    if let PathMode::Check(checked) = &mut mode {
+        checked.texts.extend(
+            sources
+                .paths()
+                .iter()
+                .cloned()
+                .zip(sources.texts.iter().cloned()),
         );
+    }
+    let mut own = Vec::new();
+    let compiled = loaded.and_then(|file| {
+        let warned = warned.is_some().then_some(&mut own);
+        // A language check runs before the selected host admits collections and streams.
+        let (tier, checking, holes) = match mode {
+            PathMode::Compile(tier) => (tier, false, None),
+            PathMode::Check(checked) => (ComponentTier::Frames, true, Some(&mut checked.holes)),
+        };
+        sources.allow_event_streams = checking;
+        let target = (capture, surfaces, profile, checking, tier);
         compile_loaded_lowered_with_holes(
             cx,
             path,
@@ -130,7 +157,7 @@ fn compile_path_lowered(
             sources,
             target,
             warned,
-            holes_out.as_deref_mut(),
+            holes,
             &mut refused,
         )
     });
@@ -215,7 +242,17 @@ pub(crate) fn compile_publication_in(
     })?;
     let mut own = Vec::new();
     let collect = warned.is_some().then_some(&mut own);
-    let compiled = loaded.and_then(|(file, sources)| {
+    let compiled = loaded.and_then(|(file, mut sources)| {
+        if let Some(snapshot) = &mut cx.diagnostic_sources {
+            snapshot.extend(
+                sources
+                    .paths()
+                    .iter()
+                    .cloned()
+                    .zip(sources.texts.iter().cloned()),
+            );
+        }
+        sources.allow_event_streams = target == Some("web");
         // All shipping targets (`CoreEngine` on Apple/Android/Desktop and `exact-static-web`)
         // execute Format-6 `FRAMES_FORMAT_DIGEST` framed components natively (`LLP 1243.002` D2/D3).
         // Collection-port builds still keep components inline inside `CollectionPlan` (via
@@ -324,6 +361,16 @@ fn compile_loaded_lowered_with_holes(
         .manifest
         .as_ref()
         .expect("compiler holds its manifest");
+    if !sources.allow_event_streams && manifest.json.get("event_streams").is_some() {
+        return Err(vec![CompileError {
+            pass: "app",
+            id: "event-stream-target".into(),
+            message: "Declared event_streams require the web publisher. Use a web entry or a separate one-answer source on this target.".into(),
+            file: Some(app_root.join("app.json").into()),
+            span: Span::default(),
+            related: Box::new([]),
+        }]);
+    }
     // A target without the port refuses a collection: what it reports first is the
     // types' refusals, then the port's.
     if !port && !file.collections().is_empty() {
@@ -392,13 +439,22 @@ fn compile_loaded_lowered_with_holes(
         ret.keep_paths(sources.paths());
     }
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
-    // Only check collects typed holes. Publishers first diagnose output path conflicts.
-    let check_routes = holes_out.as_ref().and(file.routes.as_ref());
+    let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
-        // Closed pages check evaluated slugs. The runtime treats all captures as open.
-        let closed = |r: &exact_plan::RoutesRow| plan.str(r.pages) == exact_plan::STATIC_PAGES;
-        if let Some(routes) = check_routes.filter(|_| !plan.routes.iter().any(closed)) {
-            if let Err(e) = exact_core_route::canonical_url(plan, None) {
+        if let Some(routes) = &file.routes {
+            let checked = if plan
+                .routes
+                .iter()
+                .any(|r| plan.str(r.pages) == exact_plan::STATIC_PAGES)
+            {
+                exact_core_route::check_open_patterns(plan)
+            } else if checking {
+                // Publishers diagnose conflicting output files before opening the router.
+                exact_core_route::canonical_url(plan, None).map(drop)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = checked {
                 let row = routes.rows.iter().find(|row| row.name == e.detail);
                 let err = contract_lower::LowerError {
                     id: "route-pattern",

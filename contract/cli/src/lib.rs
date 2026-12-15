@@ -39,6 +39,8 @@ pub use edits::{
 };
 pub use workspace_policy::WorkspacePolicy;
 mod excerpt;
+mod formatting;
+pub use formatting::format_source_at;
 #[doc(hidden)]
 pub mod testing;
 pub use excerpt::{cap_diagnostics, excerpt};
@@ -58,6 +60,8 @@ use lowered::{
     compile_path_warned_inline,
 };
 mod manifest;
+mod migrate_styles;
+pub use migrate_styles::migrate_source;
 mod preflight;
 pub use preflight::{preflight, PreflightDiagnostic};
 /// Multi-file preview listing and hostless layout + a11y verification (`LLP 1223.003` D3).
@@ -87,6 +91,7 @@ mod rust;
 mod sources;
 mod strings;
 mod surface;
+pub use surface::SURFACE_ARGUMENTS_FILE;
 mod symbols;
 mod termination;
 pub use contract_analyze::SuggestionCheck;
@@ -120,8 +125,8 @@ pub use contract_types::strings::Strings;
 /// crate its grants for the compatibility id (`Caltrain.grants()`).
 pub use exact_data_seam::DataSource;
 pub use manifest::{
-    web_auth, Activity, AuthManifest, CapturedManifest, Configuration, Manifest, Parameter,
-    WebAuth, Widget, WEB_FIX, WEB_PATHS,
+    web_auth, Activity, AuthManifest, CapturedManifest, Configuration, EventStream, Manifest,
+    Parameter, WebAuth, Widget, WEB_FIX, WEB_PATHS,
 };
 pub use map::{
     compile_path_mapped_inline, compile_path_mapped_with_omissions,
@@ -245,6 +250,15 @@ impl CompileError {
     /// no location is guessed from message text. `severity` is `"error"` for
     /// a refusal and `"warning"` for a warning (LLP 1116 D6).
     pub fn to_json(&self) -> String {
+        self.json_with_edits(None, &crate::edits::fixes_for_compile_error(self))
+            .to_string()
+    }
+
+    pub(crate) fn json_with_edits(
+        &self,
+        hole: Option<&contract_types::HoleInfo>,
+        fixes: &[crate::edits::DiagnosticFix],
+    ) -> serde_json::Value {
         let mut obj = serde_json::json!({
             "id": self.id,
             "severity": if self.is_warning() { "warning" } else { "error" },
@@ -261,20 +275,17 @@ impl CompileError {
                 "note": related.note,
             })).collect::<Vec<_>>(),
         });
-        if self.id == "type-hole" {
-            if let Some(info) = contract_types::HoleInfo::from_message(&self.message) {
-                obj["hole"] = serde_json::json!({
-                    "context": info.context,
-                    "expected": info.expected,
-                    "inScope": info.in_scope.iter().map(|(n, t)| serde_json::json!({
-                        "name": n,
-                        "type": t,
-                    })).collect::<Vec<_>>(),
-                    "candidates": info.candidates,
-                });
+        let from_message;
+        let info = match hole {
+            None if self.id == "type-hole" => {
+                from_message = contract_types::HoleInfo::from_message(&self.message);
+                from_message.as_ref()
             }
+            other => other,
+        };
+        if let Some(info) = info {
+            obj["hole"] = crate::edits::hole_info_json(info);
         }
-        let fixes = crate::edits::fixes_for_compile_error(self);
         if !fixes.is_empty() {
             obj["fixes"] = serde_json::Value::Array(
                 fixes
@@ -283,7 +294,7 @@ impl CompileError {
                     .collect(),
             );
         }
-        obj.to_string()
+        obj
     }
 }
 /// Render all findings in their compiler order.
@@ -1214,10 +1225,12 @@ pub fn bake_with_warnings<D: DataSource>(
     let mut b = PlanBuilder::from_plan(plan);
     let pending: Vec<String> = runner.pending();
     let dated = runner.resources_reading_clock();
-    // A resource over a list compiles nothing: its elements are the
-    // launch's to ask (LLP 1017.000 P4c), and they follow the plan's rows.
+    // A list member or page gets its request arguments at launch.
     for (i, row) in runner.plan().resources.iter().enumerate() {
-        if sources.get(i).is_some_and(|source| source.account_scoped()) || row.each.len != 0 {
+        if sources.get(i).is_some_and(|source| source.account_scoped())
+            || !row.each.is_empty()
+            || runner.plan().pagination(ResourcesId(i as u32)).is_some()
+        {
             continue;
         }
         let name = runner

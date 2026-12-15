@@ -12,22 +12,38 @@ pub struct OwnerBlock {
     pub cover: bool,
     /// Owner-local docked overlap, or None to inherit the document measurement.
     pub keyboard: Option<i32>,
+    /// Container edges and keyboard actually reserved during route placement.
+    pub reserved: u8,
+    /// Physical left and right system minimums, independent of the safe band.
+    pub minimum_margins: Option<[i32; 2]>,
+    /// Physical regions for this allocation, in the document region order.
+    pub regions: Option<[[i32; 4]; 5]>,
 }
 
 impl OwnerBlock {
     /// A box reaching beyond the allocation observes at most the full band.
-    pub fn overlap(self, x: i64, y: i64, width: i64, height: i64) -> [i32; 4] {
+    pub fn overlap(&self, x: i64, y: i64, width: i64, height: i64) -> [i32; 4] {
+        self.overlap_with(self.band, x, y, width, height)
+    }
+
+    pub fn overlap_with(
+        &self,
+        mut band: [i32; 4],
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+    ) -> [i32; 4] {
         let gaps = [
             y,
             i64::from(self.size.width) - x - width,
             i64::from(self.size.height) - y - height,
             x,
         ];
-        let mut result = self.band;
-        for (depth, gap) in result.iter_mut().zip(gaps) {
+        for (depth, gap) in band.iter_mut().zip(gaps) {
             *depth = (i64::from(*depth) - gap.max(0)).max(0) as i32;
         }
-        result
+        band
     }
 
     /// Require a positive content rectangle after rounding each edge to layout units.
@@ -47,6 +63,9 @@ impl OwnerBlock {
             band,
             cover,
             keyboard: None,
+            reserved: 0,
+            minimum_margins: None,
+            regions: None,
         })
     }
 }
@@ -128,10 +147,25 @@ pub struct ScrollBounds {
     pub top: i32,
     pub width: i32,
     pub height: i32,
+    pub overflow_width: i32,
+    pub overflow_height: i32,
+    /// Physical bottom for readers that position content relative to the origin.
     pub overflow_bottom: i32,
+    pub padding: [i32; 4],
 }
 
-/// Additional geometry for a scroll container or a measured single-line editor.
+impl ScrollBounds {
+    /// The main-axis offset is a magnitude, even when overflow starts before the port.
+    pub fn travel(self) -> (f64, f64) {
+        let span = |extent: i32, port: i32| (f64::from(extent) - f64::from(port)).max(0.) / 64.;
+        (
+            span(self.overflow_width, self.width),
+            span(self.overflow_height, self.height),
+        )
+    }
+}
+
+/// Additional geometry for a scroll container, text label or editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutInterior {
     Scroll(ScrollBounds),
@@ -252,6 +286,8 @@ pub trait LayoutDriver: core::any::Any {
     fn scroll_padding(&self, _id: SlotId) -> ([i32; 4], [i32; 4]) {
         ([0; 4], [0; 4])
     }
+    /// The root used by box lengths in rem, independent of inherited text size.
+    fn set_root_font(&mut self, body: crate::style_ir::BodyFont) -> Result<bool, CoreFault>;
     /// Update the viewport safe-area insets in 1/64 px (`[top, right, bottom, left]`).
     fn set_insets(&mut self, _values: [i32; 4]) -> Result<(), CoreFault> {
         Ok(())
@@ -265,8 +301,15 @@ pub trait LayoutDriver: core::any::Any {
             Ok(())
         }
     }
-    /// Associate local inset readers with the closest reported allocation.
-    fn set_owner(&mut self, _id: SlotId, _owner: Option<OwnerBlock>) {}
+    /// The physical allocation supplies insets. The pane's fixed content axes
+    /// after clearance supply container lengths, including before a host report.
+    fn set_owner(
+        &mut self,
+        _id: SlotId,
+        _owner: Option<OwnerBlock>,
+        _container: Option<(i32, Option<i32>)>,
+    ) {
+    }
     /// Cover (`covered == true`, solver `display: none`) or uncover a box in layout without
     /// changing its authored `ComputedStyle`.
     fn set_covered(&mut self, _id: SlotId, _covered: bool) -> Result<(), CoreFault> {
@@ -275,6 +318,8 @@ pub trait LayoutDriver: core::any::Any {
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1). Off by default so
     /// hostless comparison tests and kernel previews keep exact `64×34 pt` geometry.
     fn set_native_button_sizing(&mut self, _enabled: bool) {}
+    #[cfg(exact_host_appkit)]
+    fn remeasure_text(&mut self) {}
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault>;
 
     /// Revalidate dirty subtrees and invoke `emit` only for nodes whose settled

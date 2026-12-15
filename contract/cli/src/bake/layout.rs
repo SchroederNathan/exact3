@@ -117,8 +117,19 @@ fn lower_dim(
 ) -> LengthValue {
     match d {
         Dimension::Auto => auto_default,
+        Dimension::Intrinsic(size) => {
+            use exact_kernel_style::style::IntrinsicSize;
+            LengthValue::Keyword(match size {
+                IntrinsicSize::MinContent => el::SizeKeyword::MinContent,
+                IntrinsicSize::MaxContent => el::SizeKeyword::MaxContent,
+                IntrinsicSize::FitContent => el::SizeKeyword::FitContent,
+            })
+        }
         Dimension::Points(v) => LengthValue::Px(*v),
-        Dimension::Percent(p) => LengthValue::Percent(*p / 100.0),
+        Dimension::Percent(p) => match exact_num::roundtrip_basis_points(*p) {
+            Some(bp) => LengthValue::AuthoredPercent(el::AuthoredPercentage::from_basis_points(bp)),
+            None => LengthValue::Percent(*p / 100.),
+        },
         Dimension::Calc(p, v) => LengthValue::Calc(calc.insert(CalcExpression {
             px: f64::from(*v),
             fraction: f64::from(*p) / 100.0,

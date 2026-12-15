@@ -379,6 +379,7 @@ fn tier2_multi_run_inline_spans_and_env_revision_invalidation() {
             text,
             Some(Box::from([
                 OwnedTextRun {
+                    whitespace: 0,
                     text: String::from("Bold "),
                     size: 22.0,
                     weight: 700,
@@ -393,6 +394,7 @@ fn tier2_multi_run_inline_spans_and_env_revision_invalidation() {
                     decorations: 1, // underline
                 },
                 OwnedTextRun {
+                    whitespace: 0,
                     text: String::from("regular"),
                     size: 14.0,
                     weight: 400,
@@ -511,6 +513,86 @@ fn flex_item_intrinsic_size_keywords_shrink_wrap_to_content() {
         w_min > 0 && w_min < w_max && w_fit == w_max && w_max < 300 * 64,
         "expected 0 < min-content ({w_min}) < max-content ({w_max}) == fit-content ({w_fit}) < 300pt"
     );
+}
+
+#[test]
+fn mixed_native_hyphens_follow_inheritance_and_style_changes() {
+    use exact_core::style_ir::{StyleOperand, StylePropId, StyleSite, StyleValue};
+    for native in [false, true] {
+        let shaper = Rc::new(RefCell::new(DeterministicShaper::default()));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let seen = calls.clone();
+        let mut session = exact_core::layout_seam::SessionInputs {
+            measure: Some(Rc::new(move |r| {
+                seen.borrow_mut()
+                    .push((r.text.to_owned(), r.typography.hyphens));
+                [80., 20., 15.]
+            })),
+            ..1.into()
+        }
+        .session();
+        let driver =
+            attach_shaper_with_label_breaks(driver_all_tier2(), shaper, native.then_some(2))
+                .unwrap();
+        session.set_layout_driver(Some(with_typography(driver).unwrap()));
+        let hyphens = |code| Some(StyleOperand::Value(StyleValue::Keyword(code)));
+        let (root, row, title, heading) = session
+            .turn(|turn| {
+                let root = turn.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Constraints::new(120 * 64, 600 * 64),
+                    StyleSite::default(),
+                )?;
+                let row = turn.layout_node(
+                    "",
+                    Some(root),
+                    LayoutKind::Container,
+                    Constraints::default(),
+                    StyleSite::default(),
+                )?;
+                turn.set_style_value(row, StylePropId::HYPHENS, hyphens(2))?;
+                let title = turn.layout_node(
+                    "Internationalization",
+                    Some(row),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    StyleSite::default(),
+                )?;
+                let heading = turn.layout_node(
+                    "No Results",
+                    Some(root),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    StyleSite::default(),
+                )?;
+                Ok((root, row, title, heading))
+            })
+            .unwrap();
+        assert_eq!(
+            session.computed_style(title).unwrap().typography().hyphens,
+            3
+        );
+        assert_eq!(session.glyph_lines(title).is_none(), native);
+        assert!(session.glyph_lines(heading).is_some());
+        for code in [1, 2, 1, 2] {
+            session
+                .turn(|turn| {
+                    turn.set_style_value(row, StylePropId::HYPHENS, hyphens(code))?;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(session.glyph_lines(title).is_none(), native && code == 2);
+            assert!(session.glyph_lines(heading).is_some());
+        }
+        assert!(session.glyph_lines(root).is_none());
+        let measured = calls.borrow();
+        assert_eq!(!measured.is_empty(), native);
+        assert!(measured
+            .iter()
+            .all(|(text, hyphens)| text == "Internationalization" && *hyphens == 3));
+    }
 }
 
 #[test]
@@ -951,6 +1033,7 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
     let make_runs = || -> alloc::boxed::Box<[OwnedTextRun]> {
         vec![
             OwnedTextRun {
+                whitespace: 0,
                 text: String::from("Hello "),
                 size: 16.,
                 weight: 400,
@@ -961,6 +1044,7 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
                 decorations: 0,
             },
             OwnedTextRun {
+                whitespace: 0,
                 text: String::from("beautiful world"),
                 size: 16.,
                 weight: 700,

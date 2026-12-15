@@ -57,23 +57,22 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
     pub(super) plan: crate::PlanRef,
     pub(super) links: crate::Links,
     pub(super) used: crate::Counts,
+    #[cfg(not(exact_core_no_std))]
+    pub(super) settings: Option<alloc::sync::Arc<dyn hooks::RootSettings>>,
 }
 
 impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
     /// Admit `p` under `links`, refusing a construct the links do not support.
     pub fn new(p: impl crate::IntoPlan, links: crate::Links) -> Result<Self, String> {
         let plan = p.into_plan();
-        let admission = crate::inspect_selected::<DATA, SELECT>(
-            &plan,
-            links.lookup::<SELECT>(),
-            &mut Default::default(),
-            links,
-        )?;
+        let admission = links.admit_linked::<DATA, SELECT>(&plan)?;
         crate::require_supported::<SELECT>(&admission)?;
         Ok(Self {
             plan,
             links,
             used: admission.used,
+            #[cfg(not(exact_core_no_std))]
+            settings: None,
         })
     }
     pub fn plan(&self) -> &Plan {
@@ -154,10 +153,8 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
         host_facts: Option<exact_core_data::host_facts::HostFacts>,
         kept_seed: Option<&exact_core_data::kept::KeptImage>,
     ) -> Result<Session<DATA, SELECT>, String> {
-        mount::boot_admitted(
-            &self.plan,
-            self.links,
-            &self.used,
+        mount::boot_admitted::<DATA, SELECT, false>(
+            self,
             id.into(),
             space,
             location,
@@ -166,6 +163,7 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
             split_geom,
             host_facts,
             kept_seed,
+            None,
         )
     }
 }

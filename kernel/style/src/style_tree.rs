@@ -17,7 +17,7 @@ use crate::style::metrics::{self, Column};
 use crate::style::relative::{column_index, device_pixel, Unit, MEDIUM};
 use crate::style::{ColorValue, Env, LineHeight, RowValue, StyleValue};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// One operation building a [`StyleTree`].
 #[derive(Debug, Clone)]
@@ -76,6 +76,7 @@ pub struct StyleTree {
     by_id: HashMap<u32, usize>,
     roots: Vec<u32>,
     document_style: StyleProps,
+    ios_starts: OnceLock<Vec<StyleProps>>,
     env: Env,
     display_scale: f32,
 }
@@ -260,6 +261,7 @@ impl StyleTree {
             by_id: HashMap::new(),
             roots: Vec::new(),
             document_style: StyleProps::default(),
+            ios_starts: OnceLock::new(),
             env: Env::default(),
             display_scale: 1.0,
         }
@@ -344,6 +346,7 @@ impl StyleTree {
             return Err("invalid root font size".into());
         }
         self.document_style.font_size = px;
+        self.ios_starts.take();
         if px == MEDIUM {
             self.document_style.mask = self
                 .document_style
@@ -571,10 +574,10 @@ impl StyleTree {
             let relative: Vec<_> = self.nodes[idx].style.relative.iter().collect();
             let mut next = self.nodes[idx].style.clone();
             let mut font = self.computed_source(idx, StyleId::FontSize).font_size;
-            for &(id, unit, n) in &relative {
-                if id == StyleId::FontSize {
-                    let px = unit.px(n, root_font, parent_font, device, &self.env);
-                    next.set_resolved(id, px);
+            for (id, unit, n) in &relative {
+                if *id == StyleId::FontSize {
+                    let px = unit.px(*n, root_font, parent_font, device, &self.env);
+                    next.set_resolved(*id, px);
                 }
             }
             if next.mask.has(StyleId::FontSize) {
@@ -645,28 +648,41 @@ impl StyleTree {
         }
     }
 
-    fn text_style_start(&self, idx: usize) -> Option<&'static StyleProps> {
-        match self.named_text_style(idx)? {
-            (id, true) => {
-                Some(&TEXT_STYLE_STARTS.get(usize::from(id))?[column_index(metrics::column())])
-            }
-            _ => None,
+    fn text_style_start(&self, idx: usize, shorthand: bool) -> Option<&StyleProps> {
+        let (id, own) = self.named_text_style(idx)?;
+        if own != shorthand {
+            return None;
         }
+        self.text_style_rows(id, metrics::column())
     }
 
-    fn bare_style_rows(&self, idx: usize) -> Option<&'static StyleProps> {
-        match self.named_text_style(idx)? {
-            (id, false) => {
-                Some(&TEXT_STYLE_STARTS.get(usize::from(id))?[column_index(metrics::column())])
-            }
-            _ => None,
+    fn text_style_rows(&self, id: u8, column: Column) -> Option<&StyleProps> {
+        let k = column_index(column);
+        if column != Column::Ios {
+            return Some(&TEXT_STYLE_STARTS.get(usize::from(id))?[k]);
         }
+        let starts = self.ios_starts.get_or_init(|| {
+            TEXT_STYLE_STARTS
+                .iter()
+                .enumerate()
+                .map(|(index, styles)| {
+                    let mut style = styles[k].clone();
+                    style.line_height = crate::style::relative::text_style_leading(
+                        index as u8,
+                        column,
+                        self.document_style.font_size,
+                    );
+                    style
+                })
+                .collect()
+        });
+        starts.get(usize::from(id))
     }
 
-    fn bare_text_style(&self, idx: usize, id: StyleId) -> Option<(usize, &'static StyleProps)> {
+    fn bare_text_style(&self, idx: usize, id: StyleId) -> Option<(usize, &StyleProps)> {
         let mut cur = Some(idx);
         while let Some(s) = cur {
-            if let Some(rows) = self.bare_style_rows(s) {
+            if let Some(rows) = self.text_style_start(s, false) {
                 if rows.mask.has(id) && !self.nodes[s].style.written.has(id) {
                     return Some((s, rows));
                 }
@@ -706,12 +722,12 @@ impl StyleTree {
         })
     }
 
-    fn style_starts(&self, idx: usize) -> impl Iterator<Item = &'static StyleProps> {
+    fn style_starts(&self, idx: usize) -> impl Iterator<Item = &StyleProps> {
         [
             self.is_neutral_header(idx).then(|| &*HEADER_START),
             self.is_neutral_tab_bar(idx).then(|| &*TAB_BAR_START),
             self.is_neutral_segmented(idx).then(|| &*SEGMENTED_START),
-            self.text_style_start(idx),
+            self.text_style_start(idx, true),
             self.control_text_start(idx),
         ]
         .into_iter()
@@ -894,6 +910,81 @@ impl<'a> StyleNodeRef<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uikit_text_style_rows_belong_to_the_tree_and_track_root_size() {
+        let id = crate::style::relative::text_style("-exact-body").unwrap();
+        let leading =
+            |tree: &StyleTree, column| tree.text_style_rows(id, column).unwrap().line_height;
+        let mut a = StyleTree::new();
+        let mut b = StyleTree::new();
+        a.set_root_font_size(17.).unwrap();
+        b.set_root_font_size(23.).unwrap();
+        assert_eq!(leading(&a, Column::Ios), LineHeight::Number(22. / 17.));
+        assert_eq!(leading(&b, Column::Ios), LineHeight::Number(29. / 23.));
+        a.set_root_font_size(28.).unwrap();
+        assert_eq!(leading(&a, Column::Ios), LineHeight::Number(34. / 28.));
+        assert_eq!(leading(&b, Column::Ios), LineHeight::Number(29. / 23.));
+        assert_eq!(leading(&a, Column::Web), LineHeight::Normal);
+        assert_eq!(leading(&a, Column::Mac), leading(&b, Column::Mac));
+    }
+
+    #[test]
+    fn calculated_font_sizes_follow_the_viewport_root_and_parent() {
+        let mut parent = StyleProps::default();
+        parent
+            .set_dynamic(
+                StyleId::FontSize,
+                &StyleValue::Text("min(1rem, clamp(12px, 3vw, 22px))".into()),
+            )
+            .unwrap();
+        let mut child = StyleProps::default();
+        child
+            .set_dynamic(
+                StyleId::FontSize,
+                &StyleValue::Text("calc(50% - 7px)".into()),
+            )
+            .unwrap();
+        let mut tree = StyleTree::new();
+        tree.apply(&[
+            StyleOp::CreateView {
+                id: 1,
+                node_type: NodeType::View,
+            },
+            StyleOp::CreateView {
+                id: 2,
+                node_type: NodeType::Text,
+            },
+            StyleOp::SetStyle {
+                id: 1,
+                patch: Box::new(parent),
+            },
+            StyleOp::SetStyle {
+                id: 2,
+                patch: Box::new(child),
+            },
+            StyleOp::SetChildren {
+                id: 1,
+                children: vec![2],
+            },
+            StyleOp::AttachRoot { id: 1 },
+        ])
+        .unwrap();
+        for (root, width, parent, child) in [
+            (16., 320., 12., 0.),
+            (16., 500., 15., 0.5),
+            (16., 1000., 16., 1.),
+            (32., 1000., 22., 4.),
+        ] {
+            tree.set_root_font_size(root).unwrap();
+            tree.set_env(Env {
+                viewport_width: width,
+                ..Default::default()
+            });
+            assert_eq!(tree.node(1).unwrap().style.font_size, parent);
+            assert_eq!(tree.node(2).unwrap().style.font_size, child);
+        }
+    }
 
     #[test]
     fn style_tree_resolves_inheritance_rem_em_and_select_choices() {

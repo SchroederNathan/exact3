@@ -27,8 +27,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let (state, font) = self.state.parts_mut().ok_or(ActionError::MissingRouter)?;
         let mut next_size = None;
         let paint_rows = self.styles.as_ref().and_then(|s| s.paint());
-        let publish_row =
-            crate::field::repeated::<SELECT>(&self.plan, state.columns::<SELECT>(), paint_rows);
+        let publish_row = crate::field::repeated::<SELECT>(
+            &self.plan,
+            state.columns::<SELECT>(),
+            paint_rows,
+            state.region.as_ref().and_then(|r| r.links.descriptions),
+        );
         let mut refusal = None;
         let mut turn_did_reset = false;
         let mut pane_styles_before = None;
@@ -83,7 +87,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let ActionIntents {
                 mut writes,
                 mut journal,
-                mut refresh,
+                mut demands,
                 sends,
                 mut commands,
                 head,
@@ -119,7 +123,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             };
             if let (true, Some(mutations)) = (DATA, &mutation_changes) {
                 writes.extend(mutations.value.clone());
-                refresh.extend(mutations.refresh.iter().copied());
+                demands.extend(
+                    mutations
+                        .refresh
+                        .iter()
+                        .map(|&resource| (resource, Demand::Refresh)),
+                );
             }
             let mut final_writes = BTreeMap::new();
             let mut locals = LocalWrites::new();
@@ -189,21 +198,63 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 data::stage_mutations(state, turn, &mut candidate, &mut affected, mutations)?;
             }
             if let (true, Some(data)) = (DATA, &state.data) {
-                affected.extend(refresh.iter().map(|&resource| data.binding(resource)));
-                for (target, _, cause) in data.pending_failures() {
-                    let crate::WorkTarget::Resource(resource) = *target else {
-                        continue;
-                    };
+                affected.extend(demands.keys().map(|&resource| data.binding(resource)));
+                let owed = data
+                    .pending_failures()
+                    .iter()
+                    .filter_map(|(target, _, cause)| match *target {
+                        crate::WorkTarget::Resource(resource) => {
+                            Some((resource, Err(cause.clone()), false))
+                        }
+                        _ => None,
+                    });
+                let live = reply.map(|(resource, value)| (resource, value, true));
+                for (resource, answer, is_live) in owed.chain(live) {
                     settled_view.insert(resource);
-                    data::stage_reply(
-                        &self.plan,
-                        state,
-                        turn,
-                        &mut candidate,
-                        &mut affected,
-                        resource,
-                        Err(cause.clone()),
-                    )?;
+                    if SELECT & crate::PAGINATED != 0
+                        && self
+                            .plan
+                            .pagination(exact_plan::ResourcesId(resource as u32))
+                            .is_some()
+                    {
+                        let mut scope = Image::<DATA>::new(state, &candidate.changes);
+                        scope.questions = Some(&questions);
+                        let run = state.run.ok_or(CoreFault::InvalidPlan)?;
+                        let question = data
+                            .page_answer(resource, &self.plan, run, &mut scope, answer)
+                            .map_err(|e| {
+                                refuse(
+                                    ActionError::Trap(e.at(ReadSite::Resource(resource))),
+                                    CoreFault::InvalidPlan,
+                                )
+                            })?;
+                        data::stage_question::<SELECT>(
+                            &self.plan,
+                            state,
+                            turn,
+                            &mut candidate,
+                            &mut affected,
+                            resource,
+                            &question,
+                        )?;
+                        questions.insert(resource, question);
+                    } else {
+                        // Only the live reply can own the list retained by the decoder.
+                        let stage = if is_live {
+                            delivered::staged::<SELECT>()
+                        } else {
+                            data::stage_reply
+                        };
+                        stage(
+                            &self.plan,
+                            state,
+                            turn,
+                            &mut candidate,
+                            &mut affected,
+                            resource,
+                            answer,
+                        )?;
+                    }
                 }
             }
             if let (true, Some(data)) = (DATA, &state.data) {
@@ -219,7 +270,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 for (family, id, answer) in owed.chain(member_reply) {
                     let question =
                         data.member_answer(family, id, answer, questions.remove(&family));
-                    data::stage_question(
+                    data::stage_question::<SELECT>(
                         &self.plan,
                         state,
                         turn,
@@ -230,18 +281,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     )?;
                     questions.insert(family, question);
                 }
-            }
-            if let (true, Some((resource, value))) = (DATA, reply) {
-                settled_view.insert(resource);
-                delivered::staged::<SELECT>()(
-                    &self.plan,
-                    state,
-                    turn,
-                    &mut candidate,
-                    &mut affected,
-                    resource,
-                    value,
-                )?;
             }
             for (id, value) in final_writes {
                 if self.plan.slot(id).owner.is_none() {
@@ -441,7 +480,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         state,
                         resource,
                         &mut scope,
-                        refresh.contains(&resource),
+                        demands.get(&resource).copied().unwrap_or(Demand::Observe),
                         questions.get(&resource),
                     )
                     .map_err(|e| {
@@ -452,7 +491,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     })?;
                     candidate.subscribe(&state.graph, index, scope.reads);
                     if let Some(question) = question {
-                        data::stage_question(
+                        data::stage_question::<SELECT>(
                             &self.plan,
                             state,
                             turn,
@@ -569,24 +608,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else {
                     None
                 };
-                let outer = windows.filter(|_| !locals.is_empty()).map(|windows| {
-                    locals
-                        .iter()
-                        .filter(|(address, _)| windows.write_owner(address).is_none())
-                        .map(|(address, values)| (address.clone(), values.clone()))
-                        .collect()
-                });
-                let outer = outer.as_ref().unwrap_or(&locals);
-                let touched = match &region.rows {
-                    Some((k, rows)) => {
-                        !outer.is_empty() || (k.fns.reads_any)(rows.as_ref(), &changed)
-                    }
-                    None => !outer.is_empty() || changed.iter().any(|id| region.reads.contains(id)),
+                let reads_changed = match &region.rows {
+                    Some((k, rows)) => (k.fns.reads_any)(rows.as_ref(), &changed),
+                    None => changed.iter().any(|id| region.reads.contains(id)),
                 };
-                if touched || windows.is_some() {
+                if reads_changed || !locals.is_empty() || windows.is_some() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
                     let base = region.links.kept.map(|links| rows::Program {
+                        page_append: if const { DATA && SELECT & crate::PAGINATED != 0 }
+                            && !self.plan.resource_pages.is_empty()
+                            && !questions.is_empty()
+                        {
+                            Some(append::appended)
+                        } else {
+                            None
+                        },
                         member_questions: if DATA && !questions.is_empty() {
                             state.data.as_deref().map(|book| (book, &questions))
                         } else {
@@ -608,15 +645,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             region.rows.as_ref().map(|(_, kept)| kept.as_ref()),
                         ))
                     });
-                    if let Some(sites) = &sites {
-                        sites.borrow_mut().prepare_budget(turn.table_work());
-                    }
+                    let outer = sites
+                        .as_ref()
+                        .map(|sites| sites.borrow_mut().prepare_turn(turn.table_work()));
+                    let outer = outer.as_ref().unwrap_or(&locals);
                     let program = base.map(|mut program| {
                         program.hook = sites.as_ref().map(|sites| sites as &dyn rows::WindowHook);
                         program
                     });
                     let whole;
-                    if touched {
+                    if reads_changed || !outer.is_empty() {
                         let kept = match (&region.rows, &program) {
                             (Some((k, rows)), Some(program)) => (k.fns.turn)(
                                 rows.as_ref(),
@@ -712,7 +750,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .map_err(|_| CoreFault::AllocationRefused)?;
             // The host journal records a changed encoded value. A sign change
             // across zero still reaches demand readers.
-            let written = candidate
+            let written: Vec<_> = candidate
                 .written(self.plan.slots.len())
                 .filter(|&slot| {
                     state.graph.slots[slot as usize].value != candidate.changes[&(slot as usize)]
@@ -763,7 +801,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .and_then(|slot| candidate.changes.get(&(slot.0 as usize)));
             let needs_pane_styles = !self.plan.route_splits.is_empty()
                 || ((staged_router.is_some()
-                    || !refresh.is_empty()
+                    || !demands.is_empty()
                     || state.split_saved_styles.any_saved_pane_overwritten(turn))
                     && (!state.split_saved_styles.modal_bounds.is_empty()
                         || !state.split_saved_styles.saved.is_empty()));
@@ -868,6 +906,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         work_tests::count_install(commit);
         #[cfg(not(test))]
         commit();
+        #[cfg(not(exact_core_no_std))]
+        if let Some(store) = &state.settings {
+            for &id in &written {
+                let row = self.plan.slot(id);
+                if row.persist && row.owner.is_none() {
+                    store.save(&self.plan, id, &state.graph.slots[id.0 as usize].value);
+                }
+            }
+        }
         Ok(self.rested(written))
     }
 }

@@ -3,28 +3,38 @@ import QuartzCore
 
 /// Layer-backed box view (`wantsUpdateLayer = true` for uniform backgrounds, borders, and continuous
 /// corner radii so AppKit allocates zero backing bitmaps on ordinary boxes; `LLP 1252` D3.4).
-class SceneBoxView: NSView {
+class SceneBoxView: SceneIdentifiedView {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
+  var backgroundTransition = MacBackground()
   var paint: ExactScenePaint?
   var hasAuthoredPaint: Bool = false
+  var headerFace = MacHeaderFace()
   var pointerEventsNone: Bool = false
   var isDisabled: Bool = false
   var isPressable: Bool = false
   var isFocusableNode: Bool = false
   var axRole: NSAccessibility.Role = .group
   var axLabel: String = ""
-  var axIdentifier: String = ""
   var axEnabled: Bool = true
   var axHidden: Bool = false
-  private var lastAxHash: Int = 0
+  private var hasAccessibilityState = false
   private var borderLayers: [CALayer] = []
-  private var fillLayer: CALayer?
+  private var fillLayer: CALayer? {
+    willSet {
+      if let fillLayer, fillLayer !== newValue {
+        backgroundTransition.detach()
+        fillLayer.removeFromSuperlayer()
+      }
+    }
+  }
   private var clipMaskLayer: CAShapeLayer?
-  private var paintMaskLayer: CAShapeLayer?
+  private var paintedBounds = CGRect.null
   var isHoveringNode: Bool = false
   var listensHover: Bool = false
+  var pointerTarget = MacPointerTarget()
   var listensKey: Bool = false
+  var listensContextMenu = false
   var hitSlop: NSEdgeInsets = NSEdgeInsets()
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
@@ -41,12 +51,51 @@ class SceneBoxView: NSView {
   override var isFlipped: Bool { true }
   override var wantsUpdateLayer: Bool { true }
   override var acceptsFirstResponder: Bool { isFocusableNode && !isDisabled }
-  /// Painted pressables in `.fullSizeContentView` titlebars must receive clicks instead of dragging
-  /// the window (`Exact2 #4124`).
+
+  // A click on a button leaves the editor alone, even when Tab can reach it.
+  override var needsPanelToBecomeKey: Bool {
+    guard acceptsFirstResponder, let snapshot = enclosingSessionView()?.snapshot else {
+      return false
+    }
+    if isPressable {
+      guard snapshot.node(nodeId)?.kind != SceneKind.button.rawValue,
+        listensKey || macTabRank(snapshot, nodeId) != nil
+      else { return false }
+    }
+    return !macRetainsFocus(snapshot, nodeId)
+  }
+
+  override var canBecomeKeyView: Bool {
+    guard acceptsFirstResponder, window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+    if macHasTabRanks, let snapshot = enclosingSessionView()?.snapshot,
+      let rank = macTabRank(snapshot, nodeId)
+    {
+      return rank >= 0
+    }
+    return listensKey || (isPressable ? NSApp.isFullKeyboardAccessEnabled : super.canBecomeKeyView)
+  }
+
+  override func keyDown(with event: NSEvent) {
+    guard event.keyCode == 48, acceptsFirstResponder, let window, window.firstResponder === self,
+      event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+    else {
+      super.keyDown(with: event)
+      return
+    }
+    if event.modifierFlags.contains(.shift) {
+      window.selectKeyView(preceding: self)
+    } else {
+      window.selectKeyView(following: self)
+    }
+  }
+
+  // A click on a control in the title bar must reach it without dragging the window.
   override var mouseDownCanMoveWindow: Bool {
     var cur: NSView? = self
     while let box = cur as? SceneBoxView {
-      if box.isPressable && !box.isDisabled { return false }
+      if (box.isPressable || box.isFocusableNode || box.pointerTarget.listens) && !box.isDisabled {
+        return false
+      }
       cur = box.superview
     }
     return true
@@ -59,32 +108,30 @@ class SceneBoxView: NSView {
   }
 
   func resetForRecycle(newId: UInt32) {
+    NativeGradient.clear(self)
+    backgroundTransition.reset()
     nodeId = newId
     incarnation &+= 1
     paint = nil
     hasAuthoredPaint = false
+    headerFace = MacHeaderFace()
     pointerEventsNone = false
     isDisabled = false
     isPressable = false
     isFocusableNode = false
     isHoveringNode = false
     listensHover = false
+    pointerTarget = MacPointerTarget()
     listensKey = false
+    listensContextMenu = false
     hitSlop = NSEdgeInsets()
-    lastAxHash = 0
-    axRole = .group
-    axLabel = ""
-    axIdentifier = ""
-    axEnabled = true
-    axHidden = false
-    setAccessibilityIdentifier("")
-    appearance = nil
+    syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
+    if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
     applyClip(nil)
     clearBorderLayers()
-    fillLayer?.removeFromSuperlayer()
     fillLayer = nil
-    paintMaskLayer = nil
+    paintedBounds = .null
     layer?.mask = nil
     layer?.masksToBounds = false
     layer?.zPosition = 0
@@ -98,69 +145,26 @@ class SceneBoxView: NSView {
     borderLayers.removeAll(keepingCapacity: true)
   }
 
-  private func suppress(_ l: CALayer) {
-    l.actions = [
-      "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
-      "backgroundColor": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull(),
-      "cornerRadius": NSNull(), "path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull(),
-      "mask": NSNull(), "opacity": NSNull(), "zPosition": NSNull(),
-    ]
-  }
-
-  private static func roundedBoxPath(
-    _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ raw: [(CGFloat, CGFloat)]
-  ) -> CGPath {
-    let f = min(
-      1,
-      w / max(0.001, max(raw[0].0 + raw[1].0, raw[3].0 + raw[2].0)),
-      h / max(0.001, max(raw[0].1 + raw[3].1, raw[1].1 + raw[2].1)))
-    let r = raw.map { ($0.0 * f, $0.1 * f) }
-    let m: CGFloat = 1.0 - 0.552284749831
-    let x1 = x + w
-    let y1 = y + h
-    let p = CGMutablePath()
-    p.move(to: CGPoint(x: x + r[0].0, y: y))
-    p.addLine(to: CGPoint(x: x1 - r[1].0, y: y))
-    p.addCurve(
-      to: CGPoint(x: x1, y: y + r[1].1),
-      control1: CGPoint(x: x1 - r[1].0 * m, y: y),
-      control2: CGPoint(x: x1, y: y + r[1].1 * m))
-    p.addLine(to: CGPoint(x: x1, y: y1 - r[2].1))
-    p.addCurve(
-      to: CGPoint(x: x1 - r[2].0, y: y1),
-      control1: CGPoint(x: x1, y: y1 - r[2].1 * m),
-      control2: CGPoint(x: x1 - r[2].0 * m, y: y1))
-    p.addLine(to: CGPoint(x: x + r[3].0, y: y1))
-    p.addCurve(
-      to: CGPoint(x: x, y: y1 - r[3].1),
-      control1: CGPoint(x: x + r[3].0 * m, y: y1),
-      control2: CGPoint(x: x, y: y1 - r[3].1 * m))
-    p.addLine(to: CGPoint(x: x, y: y + r[0].1))
-    p.addCurve(
-      to: CGPoint(x: x + r[0].0, y: y),
-      control1: CGPoint(x: x, y: y + r[0].1 * m),
-      control2: CGPoint(x: x + r[0].0 * m, y: y))
-    p.closeSubpath()
-    return p
-  }
-
   override func updateLayer() {
     guard let layer else { return }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
     let dark = macViewIsDark(self)
+    paintedBounds = bounds
+    defer {
+      NativeGradient.current(self)?.paint(fillLayer ?? layer, dark: dark)
+      backgroundTransition.painted(fillLayer ?? layer)
+      CATransaction.commit()
+    }
     guard hasAuthoredPaint, let p = paint else {
-      layer.backgroundColor = nil
+      layer.backgroundColor = headerFace.ground(dark)
       layer.borderWidth = 0
       layer.borderColor = nil
       layer.cornerRadius = 0
-      fillLayer?.removeFromSuperlayer()
       fillLayer = nil
       clearBorderLayers()
       if clipMaskLayer == nil {
         layer.mask = nil
-        paintMaskLayer = nil
       }
       return
     }
@@ -170,40 +174,15 @@ class SceneBoxView: NSView {
     let bg = dark ? p.background_dark : p.background_light
     let bgColor: CGColor? = (bg & 255) == 0 ? nil : packedNSColor(bg).cgColor
 
-    let widths: [CGFloat] = [
-      CGFloat(max(0, p.top)), CGFloat(max(0, p.right)),
-      CGFloat(max(0, p.bottom)), CGFloat(max(0, p.left)),
-    ]
-    let (t, rt, b, l) = (widths[0], widths[1], widths[2], widths[3])
-    let radii: [(CGFloat, CGFloat)] = [
-      (CGFloat(max(0, p.top_left_x)), CGFloat(max(0, p.top_left_y))),
-      (CGFloat(max(0, p.top_right_x)), CGFloat(max(0, p.top_right_y))),
-      (CGFloat(max(0, p.bottom_right_x)), CGFloat(max(0, p.bottom_right_y))),
-      (CGFloat(max(0, p.bottom_left_x)), CGFloat(max(0, p.bottom_left_y))),
-    ]
-    let sideRgba: [UInt32] = [
-      dark ? p.top_dark : p.top_light,
-      dark ? p.right_dark : p.right_light,
-      dark ? p.bottom_dark : p.bottom_light,
-      dark ? p.left_dark : p.left_light,
-    ]
-    let anyRadius = radii.contains { $0.0 > 0 || $0.1 > 0 }
-    let maxRadius = radii.map { max($0.0, $0.1) }.max() ?? 0
-    let uniformCircularRadii = radii.allSatisfy {
-      $0.0 == $0.1 && ($0.0 == 0 || $0.0 == maxRadius)
-    }
-    let allFourSameRadius =
-      uniformCircularRadii && radii.allSatisfy { $0.0 == maxRadius }
-    let activeSides = widths.indices.filter { widths[$0] > 0 }
-    let uniformWidth = t == rt && rt == b && b == l
-    let uniformColor =
-      activeSides.isEmpty || activeSides.allSatisfy { sideRgba[$0] == sideRgba[activeSides[0]] }
+    let border = MacBoxBorder(p, dark: dark)
+    let t = border.widths[0]
+    let sideRgba = border.sideRgba
     let clips = layer.masksToBounds || clipMaskLayer != nil
 
     // Fast path 1: uniform circular corner radius & uniform border (zero extra shape layers).
-    if allFourSameRadius && uniformWidth && uniformColor {
+    if border.uniform {
       clearBorderLayers()
-      let clampedR = min(maxRadius, min(w, h) * 0.5)
+      let clampedR = min(border.maxRadius, min(w, h) * 0.5)
       if clampedR > 0 && !clips {
         // Unclipped rounded box: paint fill+border on an underlying `fillLayer` so AppKit's
         // backing layer does not force `masksToBounds = true` on overflowing children (`Trap 20`).
@@ -212,8 +191,7 @@ class SceneBoxView: NSView {
         layer.borderColor = nil
         layer.cornerRadius = 0
         let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        if fill !== fillLayer { fillLayer?.removeFromSuperlayer() }
-        suppress(fill)
+        MacBoxBorder.suppress(fill)
         fill.frame = bounds
         fill.backgroundColor = bgColor
         fill.cornerRadius = clampedR
@@ -224,7 +202,6 @@ class SceneBoxView: NSView {
         if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
         fillLayer = fill
       } else {
-        fillLayer?.removeFromSuperlayer()
         fillLayer = nil
         layer.backgroundColor = bgColor
         layer.cornerRadius = clampedR
@@ -243,21 +220,22 @@ class SceneBoxView: NSView {
     clearBorderLayers()
 
     // Background fill (with exact per-corner rounded path when any radius is nonzero).
-    if let bgColor, w > 0, h > 0 {
-      if anyRadius {
+    if bgColor != nil || backgroundTransition.active || NativeGradient.current(self) != nil, w > 0,
+      h > 0
+    {
+      if border.anyRadius {
         let shape = (fillLayer as? CAShapeLayer) ?? CAShapeLayer()
-        suppress(shape)
+        MacBoxBorder.suppress(shape)
         shape.frame = bounds
         shape.contentsScale = scale
-        shape.path = Self.roundedBoxPath(0, 0, w, h, radii)
+        shape.path = border.outerPath(bounds.size)
         shape.fillColor = bgColor
         shape.strokeColor = nil
         if shape.superlayer !== layer { layer.insertSublayer(shape, at: 0) }
         fillLayer = shape
       } else {
         let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        if fill !== fillLayer { fillLayer?.removeFromSuperlayer() }
-        suppress(fill)
+        MacBoxBorder.suppress(fill)
         fill.frame = bounds
         fill.backgroundColor = bgColor
         fill.cornerRadius = 0
@@ -267,126 +245,10 @@ class SceneBoxView: NSView {
         fillLayer = fill
       }
     } else {
-      fillLayer?.removeFromSuperlayer()
       fillLayer = nil
     }
 
-    guard !activeSides.isEmpty, w > 0, h > 0 else { return }
-
-    // Fast path 2: square per-side borders (e.g. `border-bottom: 1px solid #e5e5ea`, dividers, tabs).
-    if !anyRadius {
-      let topH = min(t, max(0, h - b))
-      let botH = min(b, max(0, h - t))
-      let leftW = min(l, max(0, w - rt))
-      let rightW = min(rt, max(0, w - l))
-      let midH = max(0, h - topH - botH)
-      let rects = [
-        CGRect(x: 0, y: 0, width: w, height: topH),
-        CGRect(x: w - rightW, y: topH, width: rightW, height: midH),
-        CGRect(x: 0, y: h - botH, width: w, height: botH),
-        CGRect(x: 0, y: topH, width: leftW, height: midH),
-      ]
-      for side in activeSides {
-        let rgba = sideRgba[side]
-        guard (rgba & 255) != 0, rects[side].width > 0, rects[side].height > 0 else { continue }
-        let edge = CALayer()
-        suppress(edge)
-        edge.frame = rects[side]
-        edge.backgroundColor = packedNSColor(rgba).cgColor
-        edge.contentsScale = scale
-        layer.addSublayer(edge)
-        borderLayers.append(edge)
-      }
-      return
-    }
-
-    // Full path: rounded per-corner + per-side mitered border ring (matching `apple/swift/Style.swift`).
-    let innerRadii: [(CGFloat, CGFloat)] = [
-      (max(0, radii[0].0 - l), max(0, radii[0].1 - t)),
-      (max(0, radii[1].0 - rt), max(0, radii[1].1 - t)),
-      (max(0, radii[2].0 - rt), max(0, radii[2].1 - b)),
-      (max(0, radii[3].0 - l), max(0, radii[3].1 - b)),
-    ]
-    let ring = CGMutablePath()
-    ring.addPath(Self.roundedBoxPath(0, 0, w, h, radii))
-    if w > l + rt && h > t + b {
-      ring.addPath(Self.roundedBoxPath(l, t, w - l - rt, h - t - b, innerRadii))
-    }
-    if uniformColor {
-      let rgba = sideRgba[activeSides[0]]
-      if (rgba & 255) != 0 {
-        let edge = CAShapeLayer()
-        suppress(edge)
-        edge.frame = bounds
-        edge.contentsScale = scale
-        edge.path = ring
-        edge.fillRule = .evenOdd
-        edge.fillColor = packedNSColor(rgba).cgColor
-        layer.addSublayer(edge)
-        borderLayers.append(edge)
-      }
-      return
-    }
-    let across = max(0.001, l + rt)
-    let down = max(0.001, t + b)
-    let fullRect = [
-      CGPoint(x: 0, y: 0), CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: 0, y: h),
-    ]
-    let quads: [[CGPoint]] = [
-      l + rt == 0
-        ? fullRect
-        : [
-          CGPoint(x: 0, y: 0), CGPoint(x: w, y: 0), CGPoint(x: l * w / across, y: t * w / across),
-        ],
-      t + b == 0
-        ? fullRect
-        : [
-          CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: w - rt * h / down, y: t * h / down),
-        ],
-      l + rt == 0
-        ? fullRect
-        : [
-          CGPoint(x: w, y: h), CGPoint(x: 0, y: h),
-          CGPoint(x: l * w / across, y: h - b * w / across),
-        ],
-      t + b == 0
-        ? fullRect
-        : [CGPoint(x: 0, y: h), CGPoint(x: 0, y: 0), CGPoint(x: l * h / down, y: t * h / down)],
-    ]
-    // A wedge reaches past the box's middle when it is wider than tall; clip each side layer to
-    // its own opposite-band region matching iOS `apple/swift/Style.swift` (`Wave 4b B2`).
-    let own: [CGRect] = [
-      CGRect(x: 0, y: 0, width: w, height: max(0, h - b)),
-      CGRect(x: min(l, w), y: 0, width: max(0, w - l), height: h),
-      CGRect(x: 0, y: min(t, h), width: w, height: max(0, h - t)),
-      CGRect(x: 0, y: 0, width: max(0, w - rt), height: h),
-    ]
-    for side in activeSides {
-      let rgba = sideRgba[side]
-      guard (rgba & 255) != 0 else { continue }
-      let edge = CAShapeLayer()
-      let wedgeMask = CAShapeLayer()
-      suppress(edge)
-      suppress(wedgeMask)
-      let g = CGMutablePath()
-      g.addLines(between: quads[side])
-      g.closeSubpath()
-      let clip = own[side]
-      edge.frame = clip
-      edge.bounds = clip
-      edge.masksToBounds = true
-      edge.contentsScale = scale
-      edge.path = ring
-      edge.fillRule = .evenOdd
-      edge.fillColor = packedNSColor(rgba).cgColor
-      wedgeMask.frame = clip
-      wedgeMask.bounds = clip
-      wedgeMask.contentsScale = scale
-      wedgeMask.path = g
-      edge.mask = wedgeMask
-      layer.addSublayer(edge)
-      borderLayers.append(edge)
-    }
+    border.draw(on: layer, bounds: bounds, scale: scale, layers: &borderLayers)
   }
 
   override func viewDidChangeEffectiveAppearance() {
@@ -401,7 +263,6 @@ class SceneBoxView: NSView {
       fillLayer?.contentsScale = scale
       for sub in borderLayers { sub.contentsScale = scale }
       clipMaskLayer?.contentsScale = scale
-      paintMaskLayer?.contentsScale = scale
     }
   }
 
@@ -410,7 +271,7 @@ class SceneBoxView: NSView {
     if let c = clip {
       layer.masksToBounds = true
       let mask = clipMaskLayer ?? CAShapeLayer()
-      suppress(mask)
+      MacBoxBorder.suppress(mask)
       mask.frame = bounds
       if let p = paint,
         p.top_left_x > 0 || p.top_right_x > 0 || p.bottom_right_x > 0 || p.bottom_left_x > 0
@@ -424,7 +285,7 @@ class SceneBoxView: NSView {
           ),
           (CGFloat(max(0, p.bottom_left_x - p.left)), CGFloat(max(0, p.bottom_left_y - p.bottom))),
         ]
-        mask.path = Self.roundedBoxPath(
+        mask.path = MacBoxBorder.roundedBoxPath(
           CGFloat(c.x), CGFloat(c.y), CGFloat(c.width), CGFloat(c.height), radii)
       } else {
         mask.path = CGPath(
@@ -447,24 +308,18 @@ class SceneBoxView: NSView {
     role: NSAccessibility.Role, label: String, identifier: String, enabled: Bool,
     hidden: Bool = false
   ) {
-    var hasher = Hasher()
-    hasher.combine(role.rawValue)
-    hasher.combine(label)
-    hasher.combine(identifier)
-    hasher.combine(enabled)
-    hasher.combine(hidden)
-    let h = hasher.finalize()
-    if h == lastAxHash { return }
-    lastAxHash = h
+    let writeRole = !hasAccessibilityState || axRole != role
+    let writeLabel = !hasAccessibilityState || !axLabel.utf8.elementsEqual(label.utf8)
+    let writeEnabled = !hasAccessibilityState || axEnabled != enabled
+    hasAccessibilityState = true
     axRole = role
     axLabel = label
-    axIdentifier = identifier
     axEnabled = enabled
     axHidden = hidden
-    setAccessibilityRole(role)
-    setAccessibilityLabel(label.isEmpty ? nil : label)
-    setAccessibilityIdentifier(identifier)
-    setAccessibilityEnabled(enabled)
+    if writeRole { setAccessibilityRole(role) }
+    if writeLabel { setAccessibilityLabel(label.isEmpty ? nil : label) }
+    syncMacIdentifier(identifier)
+    if writeEnabled { setAccessibilityEnabled(enabled) }
   }
 
   override func isAccessibilityElement() -> Bool {
@@ -487,8 +342,10 @@ class SceneBoxView: NSView {
       if let s = v as? SessionView { return s }
       cur = v.superview
     }
-    if let parentWin = window?.sheetParent ?? window?.parent {
+    var ancestor = window?.sheetParent ?? window?.parent
+    while let parentWin = ancestor {
       if let s = parentWin.contentView as? SessionView { return s }
+      ancestor = parentWin.sheetParent
     }
     if let app = NSApp {
       for win in app.windows {
@@ -502,7 +359,9 @@ class SceneBoxView: NSView {
 
   override func layout() {
     super.layout()
-    if hasAuthoredPaint && (fillLayer?.frame != bounds || !borderLayers.isEmpty) {
+    // A scene clip can arrive before placement sets the new frame.
+    if let mask = clipMaskLayer, mask.frame != bounds { mask.frame = bounds }
+    if paintedBounds != bounds && (hasAuthoredPaint || NativeGradient.current(self) != nil) {
       needsDisplay = true
     }
   }
@@ -526,7 +385,7 @@ class SceneBoxView: NSView {
     // CSS `pointer-events: none` skips this view itself while still allowing descendants
     // with `pointer-events: auto` to receive hits (`apps/apple-appearance`).
     if !maskClipped && (!(layer?.masksToBounds ?? false) || bounds.contains(local)) {
-      let kids = subviews
+      let kids = (macGlassContent(self) ?? self).subviews
       if kids.count > 1 && kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
         let ordered = kids.enumerated().sorted { a, b in
           let za = a.element.layer?.zPosition ?? 0
@@ -543,19 +402,61 @@ class SceneBoxView: NSView {
       }
     }
     guard !maskClipped, !pointerEventsNone, expandedHitBounds.contains(local),
-      isPressable || listensHover, !isDisabled
+      isPressable || isFocusableNode || listensHover || pointerTarget.hits || headerFace.pinned
+        || (listensContextMenu && appContextClick(self)) || isLocalDropHit(self), !isDisabled
     else { return nil }
     return self
   }
 }
 
+/// AppKit owns caption layout and highlighting. The enclosing control stays
+/// the only hit target, responder and accessibility element.
+final class MacButtonFace: NSView {
+  let cell = NSButtonCell(textCell: "")
+  var reported: (UInt32, UInt32, String, NSSize)?
+  var selectedBezel = false
+  var titleInk: ExactSceneTextColour?
+
+  // The push bezel has a fixed height even when the button has ample space.
+  // Use the cell's own metrics so a later smaller caption can restore it.
+  func fitBezel() {
+    guard cell.isBordered else { return }
+    if cell.bezelStyle != .push { cell.bezelStyle = .push }
+    let bezel = NSRect(origin: .zero, size: cell.cellSize)
+    func reachesEdge(_ rect: NSRect) -> Bool {
+      !rect.isEmpty && (rect.minY <= 0 || rect.maxY >= bezel.maxY)
+    }
+    if reachesEdge(cell.titleRect(forBounds: bezel))
+      || reachesEdge(cell.imageRect(forBounds: bezel))
+    {
+      cell.bezelStyle = .flexiblePush
+    }
+  }
+
+  override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func isAccessibilityElement() -> Bool { false }
+}
+
+func macCaptionColor(_ light: UInt32, _ dark: UInt32) -> NSColor {
+  NSColor(name: nil) { appearance in
+    packedNSColor(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+  }
+}
+
 /// Interactive pressable control (`Kind::Pressable` / `Kind::Button`). Never installs per-node
 /// tracking areas or cursor rects; hover/cursor come from `SessionView`'s single root tracker.
-class SceneControlView: SceneBoxView {
+class SceneControlView: MacChoiceBox {
   var onPress: (() -> Void)?
   private var pressed = false
-  private var nativeTitleLabel: SceneTextView?
-  private var drawsNativeBezel = false
+  private var face: MacButtonFace?
+  private(set) var choiceSelected = false
+
+  // Native selection also affects the bezel of an ordinary button.
+  override func setAccessibilitySelected(_ value: Bool) {
+    choiceSelected = value
+    super.setAccessibilitySelected(value)
+  }
 
   override init(nodeId: UInt32, frame: NSRect = .zero) {
     super.init(nodeId: nodeId, frame: frame)
@@ -574,74 +475,77 @@ class SceneControlView: SceneBoxView {
     preconditionFailure("create SceneControlView programmatically")
   }
 
-  func applyNativeButtonTitle(
-    title: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool, drawBezel: Bool
-  ) {
-    drawsNativeBezel = drawBezel
-    let label = nativeTitleLabel ?? SceneTextView(frame: bounds)
-    if label.superview !== self {
-      addSubview(label)
-      nativeTitleLabel = label
+  func applyNativeButton(
+    title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool
+  ) -> MacButtonFace {
+    let selected = drawBezel && choiceSelected
+    let bordered = drawBezel && !selected
+    if let face, face.selectedBezel == selected, face.cell.isBordered == bordered,
+      face.cell.isHighlighted == pressed, face.cell.font == font,
+      face.cell.title?.utf8.elementsEqual(title.utf8) == true,
+      face.titleInk?.light == ink?.light, face.titleInk?.dark == ink?.dark
+    {
+      return face
     }
-    label.configure(
-      text: title, font: font, lightInk: lightInk, darkInk: darkInk, hasInk: hasInk,
-      alignment: .center, decoration: 0, spacing: 0, lineHeight: nil, clamp: 1, ellipsis: true,
-      whitespace: 0, paint: nil)
-    layoutNativeTitleLabel()
-    needsDisplay = true
+    let view = face ?? MacButtonFace(frame: bounds)
+    if face == nil {
+      view.autoresizingMask = [.width, .height]
+      addSubview(view)
+      face = view
+    }
+    let cell = view.cell
+    cell.bezelStyle = .push
+    view.selectedBezel = selected
+    view.titleInk = ink
+    cell.isBordered = bordered
+    cell.lineBreakMode = .byTruncatingTail
+    cell.font = font
+    if let ink {
+      cell.attributedTitle = NSAttributedString(
+        string: title,
+        attributes: [.font: font, .foregroundColor: macCaptionColor(ink.light, ink.dark)])
+    } else {
+      cell.title = title
+    }
+    if cell.image == nil { view.fitBezel() }
+    cell.isHighlighted = pressed
+    view.needsDisplay = true
+    return view
   }
 
-  func clearNativeButtonTitle() {
-    drawsNativeBezel = false
-    nativeTitleLabel?.removeFromSuperview()
-    nativeTitleLabel = nil
-  }
-
-  private func layoutNativeTitleLabel() {
-    guard let label = nativeTitleLabel else { return }
-    let insetX: CGFloat = drawsNativeBezel ? 10 : 0
-    let w = max(0, bounds.width - insetX * 2)
-    let h = min(bounds.height, max(16, ceil(label.intrinsicLineHeight)))
-    let y = floor((bounds.height - h) * 0.5)
-    let target = NSRect(x: insetX, y: max(0, y), width: w, height: h)
-    if label.frame != target { label.frame = target }
-  }
-
-  override func layout() {
-    super.layout()
-    layoutNativeTitleLabel()
+  func clearNativeButton() {
+    face?.removeFromSuperview()
+    face = nil
   }
 
   override func updateLayer() {
     super.updateLayer()
-    guard drawsNativeBezel, !hasAuthoredPaint, let layer else { return }
-    let dark = macViewIsDark(self)
-    layer.backgroundColor =
-      (dark
-      ? NSColor(white: pressed ? 0.34 : 0.26, alpha: 1)
-      : NSColor(white: pressed ? 0.88 : 0.96, alpha: 1)).cgColor
-    layer.cornerRadius = min(6, min(bounds.width, bounds.height) * 0.5)
-    layer.cornerCurve = .continuous
-    layer.borderWidth = 1
-    layer.borderColor =
-      (dark ? NSColor(white: 0.42, alpha: 1) : NSColor(white: 0.78, alpha: 1)).cgColor
-    paintMacChoice(self, layer, pressed)
+    guard let face else { return }
+    if face.cell.isHighlighted != pressed {
+      face.cell.isHighlighted = pressed
+      face.needsDisplay = true
+    }
+    if face.selectedBezel, !hasAuthoredPaint, let layer {
+      layer.cornerRadius = min(6, min(bounds.width, bounds.height) * 0.5)
+      paintMacChoice(self, layer, pressed)
+    }
+  }
+
+  func setPressed(_ value: Bool) {
+    pressed = value
+    needsDisplay = true
   }
 
   override func mouseDown(with event: NSEvent) {
     guard !isDisabled && !pointerEventsNone else { return }
     enclosingSessionView()?.flushPendingFocusOut()
-    pressed = true
-    needsDisplay = true
+    setPressed(true)
   }
 
   override func mouseUp(with event: NSEvent) {
     let wasPressed = pressed
-    pressed = false
-    needsDisplay = true
-    guard wasPressed, !isDisabled, !pointerEventsNone else { return }
-    let local = convert(event.locationInWindow, from: nil)
-    if expandedHitBounds.contains(local) {
+    setPressed(false)
+    if wasPressed && acceptsPointerPress(at: event.locationInWindow) {
       onPress?()
     }
   }
@@ -652,15 +556,10 @@ class SceneControlView: SceneBoxView {
       return
     }
     let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
-    if event.keyCode == 48 && (modifiers.isEmpty || modifiers == .shift) {
-      if modifiers.contains(.shift) {
-        window?.selectKeyView(preceding: self)
-      } else {
-        window?.selectKeyView(following: self)
-      }
-      return
-    }
-    if modifiers.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+    let enter = event.keyCode == 36 || event.keyCode == 76
+    if modifiers.isEmpty
+      && (event.keyCode == 49 || (enter && (axRole == .link || macReturnPresses(self))))
+    {
       enclosingSessionView()?.flushPendingFocusOut()
       onPress?()
       return
@@ -669,30 +568,28 @@ class SceneControlView: SceneBoxView {
   }
   override func resetForRecycle(newId: UInt32) {
     super.resetForRecycle(newId: newId)
+    bindDragLink(self, nil, nil)
     onPress = nil
     pressed = false
-    clearNativeButtonTitle()
+    if choiceSelected { setAccessibilitySelected(false) }
+    clearNativeButton()
     isPressable = true
     isFocusableNode = true
   }
 }
 
-/// Native macOS progress indicator (`Kind::Progress`: determinate bar when `SceneState.valued` is
-/// set, indeterminate spinning wheel otherwise; `Wave 4a B4`, `Wave 4c B5`).
+/// The box owns one accessible element for both the painted bar and the native spinner.
 final class SceneProgressView: SceneBoxView {
   private let indicator = NSProgressIndicator(frame: .zero)
   private let trackLayer = CALayer()
   private let fillLayerBar = CALayer()
-  private var isDeterminate = false
-  private var progressFraction: Double = 0
+  private var progressFraction: Double?
 
   override init(nodeId: UInt32, frame: NSRect = .zero) {
     super.init(nodeId: nodeId, frame: frame)
-    wantsLayer = true
-    indicator.controlSize = .regular
-    indicator.isDisplayedWhenStopped = true
-    indicator.minValue = 0
-    indicator.maxValue = 1
+    indicator.style = .spinning
+    indicator.isIndeterminate = true
+    indicator.setAccessibilityElement(false)
     addSubview(indicator)
   }
 
@@ -700,31 +597,28 @@ final class SceneProgressView: SceneBoxView {
     preconditionFailure("create SceneProgressView programmatically")
   }
 
-  func configureProgress(determinate: Bool, fraction: Double) {
-    let clamped = max(0, min(1, fraction))
-    isDeterminate = determinate
-    progressFraction = clamped
-    let desiredStyle: NSProgressIndicator.Style = determinate ? .bar : .spinning
-    if indicator.style != desiredStyle {
-      indicator.style = desiredStyle
+  override func isAccessibilityElement() -> Bool { !axHidden }
+  override func accessibilityMinValue() -> Any? { progressFraction == nil ? nil : 0.0 }
+  override func accessibilityMaxValue() -> Any? { progressFraction == nil ? nil : 1.0 }
+
+  func configureProgress(_ fraction: Double?) {
+    let next = fraction.map { max(0, min(1, $0)) }
+    if progressFraction != next {
+      progressFraction = next
+      setAccessibilityValue(next)
     }
-    if indicator.isIndeterminate != !determinate {
-      indicator.isIndeterminate = !determinate
-    }
-    if determinate {
-      indicator.stopAnimation(nil)
-      indicator.isHidden = true
-      indicator.doubleValue = clamped
-    } else {
-      indicator.isHidden = false
+    indicator.isHidden = next != nil
+    if next == nil {
       indicator.startAnimation(nil)
+    } else {
+      indicator.stopAnimation(nil)
     }
     layoutIndicator()
     needsDisplay = true
   }
 
   private func layoutIndicator() {
-    if isDeterminate {
+    if let progressFraction {
       let h = max(4, min(bounds.height, 8))
       let y = floor((bounds.height - h) * 0.5)
       let r = h * 0.5
@@ -752,7 +646,7 @@ final class SceneProgressView: SceneBoxView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    if isDeterminate {
+    if progressFraction != nil {
       let dark = macViewIsDark(self)
       if trackLayer.superlayer !== layer {
         layer.addSublayer(trackLayer)
@@ -783,7 +677,7 @@ final class SceneProgressView: SceneBoxView {
     super.resetForRecycle(newId: newId)
     indicator.stopAnimation(nil)
     trackLayer.removeFromSuperlayer()
-    isDeterminate = false
-    progressFraction = 0
+    progressFraction = nil
+    setAccessibilityValue(nil)
   }
 }

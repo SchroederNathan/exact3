@@ -17,7 +17,7 @@ mod wire;
 
 pub(crate) use owner::substitutes;
 pub use parse::nonnegative_row;
-pub(crate) use parse::{grid, is_env, names_math, refusal, signed};
+pub(crate) use parse::{font_length, grid, is_env, names_math, refusal, signed};
 #[doc(hidden)]
 pub use parse::{parse, Refused};
 
@@ -34,6 +34,56 @@ pub const MAX_VALUES: usize = 32;
 /// See [`MAX_VALUES`].
 pub const MAX_DEPTH: usize = 32;
 
+/// CSS query container lengths. Pane content uses horizontal writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ContainerUnit {
+    /// Width.
+    Cqw,
+    /// Height.
+    Cqh,
+    /// Inline size.
+    Cqi,
+    /// Block size.
+    Cqb,
+    /// Smaller axis.
+    Cqmin,
+    /// Larger axis.
+    Cqmax,
+}
+
+impl ContainerUnit {
+    const ALL: [Self; 6] = [
+        Self::Cqw,
+        Self::Cqh,
+        Self::Cqi,
+        Self::Cqb,
+        Self::Cqmin,
+        Self::Cqmax,
+    ];
+
+    fn name(self) -> &'static str {
+        ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"][self as usize]
+    }
+
+    /// Read a CSS dimension token’s unit, including ASCII case variants.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|u| name.eq_ignore_ascii_case(u.name()))
+    }
+
+    fn basis(self, env: &Env) -> f32 {
+        let (w, h) = (env.viewport_width, env.viewport_height);
+        match self {
+            Self::Cqw | Self::Cqi => w,
+            Self::Cqh | Self::Cqb => h,
+            Self::Cqmin => w.min(h),
+            Self::Cqmax => w.max(h),
+        }
+    }
+}
+
 /// A numeric value's unit: a number, a percentage, a length in px (the
 /// canonical unit every absolute length converts to when parsed), in a
 /// viewport unit, which resolves only with the viewport, or in `rem`, which
@@ -48,6 +98,8 @@ pub enum Unit {
     Px,
     /// A viewport unit.
     Viewport(ViewportUnit),
+    /// A length relative to the nearest fixed pane on each axis.
+    Container(ContainerUnit),
     /// `rem`: the root font size.
     Rem,
 }
@@ -60,6 +112,7 @@ impl Unit {
             Unit::Percent => "%",
             Unit::Px => "px",
             Unit::Viewport(unit) => unit.name(),
+            Unit::Container(unit) => unit.name(),
             Unit::Rem => "rem",
         }
     }
@@ -84,6 +137,8 @@ pub enum EnvTerm {
     /// owner, so it resolves per node ([`Env::local_inset`]). A
     /// substitution, as `env()` is; always a tree.
     Local(Edge),
+    /// The part of a controller layout region that reaches the reading box.
+    LocalRegion(Region, Edge),
     /// Transient owner operand. Only Core knows the reading box's keyboard overlap.
     KeyboardBottom,
 }
@@ -98,7 +153,7 @@ impl EnvTerm {
             EnvTerm::Region(region, edge) => Some(f64::from(env.region_inset(region, edge))),
             EnvTerm::TitleBar(var) => env.titlebar(var).map(f64::from),
             EnvTerm::Local(edge) => Some(f64::from(env.local_inset(edge))),
-            EnvTerm::KeyboardBottom => None,
+            EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) => None,
         }
     }
 }
@@ -178,6 +233,13 @@ impl Node {
         nodes.iter().chain(optional.iter().flatten())
     }
 
+    fn font_operands(&self, id: StyleId) -> bool {
+        !self.any(&|n| {
+            matches!(n, Node::Env(_) | Node::Value(_, Unit::Container(_)))
+                || (id == StyleId::LineHeight && matches!(n, Node::Value(_, Unit::Percent)))
+        })
+    }
+
     /// Whether a node anywhere in it satisfies `f`.
     fn any(&self, f: &dyn Fn(&Node) -> bool) -> bool {
         f(self) || self.children().any(|c| c.any(f))
@@ -193,6 +255,7 @@ impl Node {
                 Unit::Number | Unit::Px => *v,
                 Unit::Percent => basis? * v / 100.0,
                 Unit::Viewport(u) => f64::from(u.basis(env)) * v / 100.0,
+                Unit::Container(u) => f64::from(u.basis(env)) * v / 100.0,
                 Unit::Rem => f64::from(env.root_font_size) * v,
             },
             Node::Env(term) => term.value(env)?,
@@ -311,7 +374,10 @@ fn env_dimension(term: EnvTerm, plus: f32) -> Option<Dimension> {
         EnvTerm::Inset(edge) => Dimension::Env(edge, plus),
         EnvTerm::Segment(var, x, y) => Dimension::Segment(var, x, y, plus),
         EnvTerm::Region(region, edge) => Dimension::Region(region, edge, plus),
-        EnvTerm::TitleBar(_) | EnvTerm::Local(_) | EnvTerm::KeyboardBottom => return None,
+        EnvTerm::TitleBar(_)
+        | EnvTerm::Local(_)
+        | EnvTerm::LocalRegion(..)
+        | EnvTerm::KeyboardBottom => return None,
     })
 }
 
@@ -441,10 +507,10 @@ impl Comparison {
     /// Resolve document fallbacks for Core before binding the reading box.
     pub fn resolve_substituted(&self, env: &Env) -> Option<Dimension> {
         if let Entry::Text { text, row } = &self.0.value {
-            if text.contains(env::KEYBOARD_BOTTOM) {
+            if text.contains(env::KEYBOARD_BOTTOM) || env::reads_local_region(text) {
                 let resolved = substitute::substitute(text, env)?;
-                // A keyboard read must stay live until Core knows the box's frame.
-                if resolved.contains(env::KEYBOARD_BOTTOM) {
+                // Owner measurements stay live until Core knows the box's frame.
+                if resolved.contains(env::KEYBOARD_BOTTOM) || env::reads_local_region(&resolved) {
                     return Some(Dimension::Compare(Self::substitution(&resolved, *row)));
                 }
             }
@@ -545,9 +611,27 @@ impl Comparison {
         wire::decode(r, row)
     }
 
+    pub(crate) fn decode_font(
+        r: &mut crate::wire::codec::Reader<'_>,
+        id: StyleId,
+    ) -> Result<Self, crate::DecodeError> {
+        let tree = wire::checked_tree(r)?;
+        if !tree.font_operands(id) || matches!(tree, Node::Value(_, Unit::Px)) {
+            return Err(crate::DecodeError::InvalidRelativeLength);
+        }
+        Ok(Self::intern(tree))
+    }
+
     pub(crate) fn is_length_percentage(&self) -> bool {
-        self.tree(|t| !t.any(&|n| matches!(n, Node::Env(_) | Node::Value(_, Unit::Viewport(_)))))
-            .unwrap_or(false)
+        self.tree(|t| {
+            !t.any(&|n| {
+                matches!(
+                    n,
+                    Node::Env(_) | Node::Value(_, Unit::Viewport(_) | Unit::Container(_))
+                )
+            })
+        })
+        .unwrap_or(false)
     }
 
     /// Whether it reads a local inset (`var(--exact-safe-area-inset-*)`,
@@ -557,7 +641,9 @@ impl Comparison {
     pub fn reads_local(&self) -> bool {
         self.with(|e| match e {
             Entry::Tree(t) => t.any(&|n| matches!(n, Node::Env(EnvTerm::Local(_)))),
-            Entry::Text { text, .. } => text.contains(env::LOCAL_PREFIX),
+            Entry::Text { text, .. } => {
+                text.contains(env::LOCAL_PREFIX) || env::reads_local_region(text)
+            }
         })
     }
 
@@ -568,6 +654,9 @@ impl Comparison {
             Entry::Tree(t) => t.any(&|n| matches!(n, Node::Env(EnvTerm::Local(e)) if *e == edge)),
             Entry::Text { text, .. } => {
                 text.contains(&format!("{}{}", env::LOCAL_PREFIX, edge.name()))
+                    || env::Region::ALL
+                        .iter()
+                        .any(|r| text.contains(&format!("-{}{}", r.prefix(), edge.name())))
             }
         })
     }

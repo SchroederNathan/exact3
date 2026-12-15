@@ -49,6 +49,7 @@ impl Drawings {
         inputs: &mut BTreeMap<String, Vec<u8>>,
         assets: &mut BTreeMap<String, Vec<u8>>,
         transport: Transport,
+        resolve: &mut crate::ResolveInput<'_>,
     ) -> Result<Self, String> {
         let Some(manifest) = manifest else {
             return Ok(Self::default());
@@ -73,10 +74,7 @@ impl Drawings {
                 .as_str()
                 .ok_or("web_drawers needs a wasm file")?;
             let path = PathBuf::from(path);
-            let file = app
-                .join(&path)
-                .canonicalize()
-                .map_err(|e| format!("Drawer {name}: {e}"))?;
+            let file = resolve(&app.join(&path)).map_err(|e| format!("Drawer {name}: {e}"))?;
             let relative = file
                 .strip_prefix(app)
                 .map_err(|_| "Keep the drawer inside the app")?;
@@ -89,7 +87,7 @@ impl Drawings {
                 })?;
             let served = module::check(&bytes, pages, &layout)
                 .map_err(|error| format!("Drawer {name}: {error}"))?;
-            inputs.insert(relative.to_string_lossy().into_owned(), bytes);
+            inputs.insert(crate::provenance::key(relative).into_owned(), bytes);
             modules.insert(name, served.bytes);
             drawings.insert(
                 name.to_owned(),
@@ -193,6 +191,7 @@ pub(crate) fn codes<'a>(plan: &'a Plan<'_>, node: &NodesRow) -> impl Iterator<It
         .into_iter()
         .flat_map(|id| plan.surfaces[id.0 as usize].args.iter())
         .map(|id| plan.surface_args[id.0 as usize].expr)
+        .chain(plan.facts.worlds.scale(plan, node))
 }
 
 pub(crate) fn children(
@@ -204,7 +203,7 @@ pub(crate) fn children(
     children: String,
 ) -> String {
     if !plan.facts.drawings.admits(plan, node) {
-        return crate::world::children(plan, node, site, children);
+        return crate::world::children(plan, node, site, scope, census, children);
     }
     let surface = &plan.surfaces[node.surface.unwrap().0 as usize];
     let name = plan.str(surface.name);

@@ -134,25 +134,6 @@ fn web_refusal_preserves_the_previous_publication() {
     assert_eq!(std::fs::read(index).unwrap(), saved);
 }
 
-/// Publishes the app `EXACT_ACCOUNT_BUILD` names, `[app, out, development]`, for the browser
-/// suite `auth-cookie-opfs.test.mjs`.
-#[test]
-#[ignore = "run by web/tests/auth-cookie-opfs.test.mjs"]
-fn account_publication() {
-    let (app, out, development): (std::path::PathBuf, std::path::PathBuf, bool) =
-        serde_json::from_str(&std::env::var("EXACT_ACCOUNT_BUILD").unwrap()).unwrap();
-    let result = build(&Build {
-        app,
-        out: out.clone(),
-        development,
-        fragment: None,
-    });
-    assert_eq!(result.exit_code, 0, "{:#?}", result.findings);
-    // The envelope a publisher records beside the site, from which a publication host serves.
-    let record = format!("{}.json", out.display());
-    std::fs::write(record, serde_json::to_string(&result).unwrap()).unwrap();
-}
-
 const COOKIE_SOURCE: &str = include_str!("auth-cookie/app.contract");
 const COOKIE_MANIFEST: &str = include_str!("auth-cookie/app.json");
 
@@ -377,5 +358,27 @@ fn web_refuses_account_sign_in_in_a_snapshot_publication() {
                 .any(|d| d.message.contains("account sign-in on the web")),
             "{findings:?}"
         );
+    }
+}
+
+#[test]
+fn cookie_account_replies_keep_the_raw_record_with_retained_numeric_rows() {
+    let text = r#"text profile.subject testId="profile""#;
+    assert_eq!(COOKIE_SOURCE.matches(text).count(), 1);
+    let source = COOKIE_SOURCE.replacen(
+        text,
+        r#"text (match parseNumber(profile.subject) { case some(number) => number.toString(), case none => "" }) testId="profile""#,
+        1,
+    );
+    for page in publish(&source, COOKIE_MANIFEST) {
+        let page = page.unwrap();
+        for hook in [
+            "return {value:$retain(row.value,row.decode(parsed)),raw:parsed};",
+            "accountSeen(answer.raw)",
+            "accountContinue(answer.raw)",
+            "redirect:'error',credentials:'same-origin'",
+        ] {
+            assert_eq!(page.matches(hook).count(), 1, "{hook}");
+        }
     }
 }

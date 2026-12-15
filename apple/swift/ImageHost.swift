@@ -25,6 +25,14 @@ extension SessionView {
     #endif
   }
 
+  func reportImageFailure(id: UInt32, generation: UInt32, kind: UInt32, source: String) {
+    guard let applied = snapshot, let mounted = applied.node(id), mounted.generation == generation,
+      currentImageSource(applied, id) == source,
+      let row: ExactSceneImageSource = applied.row(id, .imagesource), row.kind == kind
+    else { return }
+    notifyImageFailedHook(self, id, generation, kind, source, nil)
+  }
+
   func reportNaturalImageSize(
     id: UInt32, generation: UInt32, kind: UInt32, source: String, size: CGSize?
   ) {
@@ -74,17 +82,34 @@ extension SessionView {
     (view as? SceneImageView)?.resetRecycledImage()
   }
 
-  func imageFace(_ id: UInt32) {
-    guard let snapshot = snapshot, let n = snapshot.node(id),
-      let view = views[id] as? SceneImageView
-    else { return }
-    let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
-    #if DEVELOPMENT
-      configuredImages.append(id)
-    #endif
-    configureImageMountProbe(view)
-    let source = row == nil ? "" : currentImageSource(snapshot, id)
-    let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+  func buttonSymbol(_ snapshot: Snapshot, _ ids: inout [UInt32]) -> (UInt32, UIImage)? {
+    for index in ids.indices.dropFirst() {
+      let id = ids[index]
+      guard let row: ExactSceneImageSource = snapshot.row(id, .imagesource), row.kind == 2 else {
+        continue
+      }
+      // An unavailable symbol still owns its font. Keep it out of the title.
+      ids.remove(at: index)
+      guard
+        let symbol = symbolImage(currentImageSource(snapshot, id))
+      else { return nil }
+      let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+      let tint = imageTint(style)
+      if let paint = symbolPaint(style, tint),
+        let configured = symbol.applyingSymbolConfiguration(paint)
+      {
+        return (id, configured)
+      }
+      if let tint {
+        return (id, symbol.withTintColor(tint, renderingMode: .alwaysOriginal))
+      }
+      return (id, symbol)
+    }
+    return nil
+  }
+
+  private func imageTint(_ style: ExactSceneImageStyle?) -> UIColor? {
+    if let ink = symbolForeground(style) { return ink }
     #if COLOUR_SCOPES
       let tint: UIColor? = style.flatMap { style in
         guard style.tint == 1 else { return nil }
@@ -100,6 +125,21 @@ extension SessionView {
             blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
         } : nil
     #endif
+    return tint
+  }
+
+  func imageFace(_ id: UInt32) {
+    guard let snapshot = snapshot, let n = snapshot.node(id),
+      let view = views[id] as? SceneImageView
+    else { return }
+    let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
+    #if DEVELOPMENT
+      configuredImages.append(id)
+    #endif
+    configureImageMountProbe(view)
+    let source = row == nil ? "" : currentImageSource(snapshot, id)
+    let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+    let tint = imageTint(style)
     #if !CANVAS
       let revision = snapshot.header.revision
     #endif
@@ -114,12 +154,22 @@ extension SessionView {
     view.setImagePriority(
       lazy ? mountPriority : (mountPriority == .visible ? .visible : .lookahead))
     syncImageLoadSourceHook(self, id, n.generation, row?.kind ?? 0, source)
+    view.preferredSymbolConfiguration = row?.kind == 2 ? symbolPaint(style, tint) : nil
     view.imageEdges = style?.extend ?? 0
+    #if VECTORS
+      view.templateCatalogue = vectorCatalogue
+    #endif
     view.configure(
       source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,
       label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy
     ) { [weak self, weak view] size in
       guard let self = self, let view = view, self.views[id] === view else { return }
+      // Clearing a source can reset intrinsic size. A nonempty source
+      // that failed to decode has no size to publish.
+      if size == nil && !source.isEmpty {
+        notifyImageFailedHook(self, id, n.generation, view.loadedKind, source, view)
+        return
+      }
       #if CANVAS
         guard let applied = self.snapshot, let mounted = applied.node(id),
           mounted.generation == n.generation, self.imageSource(applied, id) == source
@@ -142,6 +192,7 @@ extension SessionView {
         DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
       }
       if let size, size.width > 0, size.height > 0 {
+        refreshChromeImage(self, id, n.generation)
         notifyImageLoadedHook(self, id, n.generation, view.loadedKind, source, view)
       }
     }
@@ -203,4 +254,15 @@ private func notifyImageLoadedHook<T: UIView>(
   _: T, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
 ) {}
 @MainActor @inline(__always)
+private func notifyImageFailedHook<T: UIView>(
+  _: T, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
+) {}
+@MainActor @inline(__always)
+private func refreshChromeImage<T: UIView>(_: T, _: UInt32, _: UInt32) {}
+@MainActor @inline(__always)
 private func resetImageLoadHook<T: UIView>(_: T, _: UInt32) {}
+
+@inline(__always) private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
+  .SymbolConfiguration?
+{ nil }
+@inline(__always) private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }

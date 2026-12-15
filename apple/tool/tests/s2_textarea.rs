@@ -179,7 +179,7 @@ const TEXTAREA_HARNESS_SWIFT: &str = r#"
 import Foundation
 import UIKit
 
-enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2 }
+enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2, fieldinsets = 3 }
 enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5 }
 enum SceneFlag {
   static let pressable: UInt32 = 1 << 0
@@ -207,7 +207,9 @@ struct ExactSceneHeader { var revision: UInt64 = 1; var generation: UInt32 = 1 }
 struct ExactSceneTarget { var revision: UInt64; var node: UInt32; var generation: UInt32 }
 struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UInt32 }
 struct ExactSceneTextColour { var light: UInt32; var dark: UInt32 }
+struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
 struct ExactSceneFieldHints {
+  var content_sizing: UInt32 = 0
   var capitalization: UInt32 = 1
   var keyboard: UInt32 = 0
   var returnkey: UInt32 = 0
@@ -223,7 +225,7 @@ final class ShownAuthority {
   let raw = OpaquePointer(bitPattern: 0x100)!
 }
 struct ShownTarget {
-  let target: ExactSceneTarget
+  var target: ExactSceneTarget
   let authority = ShownAuthority()
 }
 struct NativeTarget {
@@ -246,7 +248,7 @@ func exact_session_field_edit_queued(
   _ session: UnsafeMutableRawPointer, _ id: UInt32, _ generation: UInt32
 ) -> Bool { false }
 
-var g_posted_texts: [(UInt32, String)] = []
+var g_posted_texts: [(ExactSceneTarget, String)] = []
 var g_posted_focus: [(UInt32, SceneNativeEvent)] = []
 
 func postFieldText(
@@ -255,11 +257,12 @@ func postFieldText(
   _ capture: FieldCapture, _ queued: UnsafeMutablePointer<Bool>
 ) -> Bool {
   let text = bytes.map { String(decoding: UnsafeBufferPointer(start: $0, count: count), as: UTF8.self) } ?? ""
-  g_posted_texts.append((target.pointee.node, text))
+  g_posted_texts.append((target.pointee, text))
   queued.pointee = true
   return true
 }
 
+func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }
 final class Snapshot {
   let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
   deinit { raw.deallocate() }
@@ -268,6 +271,7 @@ final class Snapshot {
   var texts: [UInt32: String] = [:]
   var fonts: [UInt32: Float] = [:]
   var colours: [UInt32: ExactSceneTextColour] = [:]
+  var insets: [UInt32: ExactSceneFieldInsets] = [:]
   var hints: [UInt32: ExactSceneFieldHints] = [:]
   var placeholders: [UInt32: String] = [:]
   var inertIds = Set<UInt32>()
@@ -276,6 +280,7 @@ final class Snapshot {
   func text(_ id: UInt32) -> String { texts[id] ?? "" }
   func font(_ id: UInt32) -> Float? { fonts[id] }
   func inert(_ id: UInt32) -> Bool { inertIds.contains(id) }
+  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { !inert(id) && node(id)?.generation == generation }
   func shown(_ target: ExactSceneTarget) -> ShownTarget? { ShownTarget(target: target) }
   func nativeTarget(_ id: UInt32) -> NativeTarget? {
     nodes[id].map { NativeTarget(target: ExactSceneTarget(revision: header.revision, node: id, generation: $0.generation)) }
@@ -284,6 +289,7 @@ final class Snapshot {
     switch table {
     case .fieldhints: return hints[id] as? T
     case .textcolour: return colours[id] as? T
+    case .fieldinsets: return insets[id] as? T
     }
   }
 }
@@ -303,6 +309,8 @@ final class SessionView: UIView {
   func worked(_ kind: String, _ id: UInt32) {}
   func listensToFieldEdits() -> Bool { true }
   func refuse(_ msg: String) {}
+  func rememberFloatingSearch(_ field: UITextField) {}
+  func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -> Bool { false }
   func sessionError() -> String { "err" }
   func runPosted(shown: Bool = false) {}
   func platformFont(_ id: UInt32) -> UIFont {
@@ -386,7 +394,7 @@ struct TextAreaProbeMain {
     host.fieldFace(1)
     check(single.text == "Single", "UITextField initial controlled sync failed")
 
-    let area = SceneTextArea(frame: CGRect(x: 16, y: 80, width: 300, height: 120))
+    let area = GrowingTextArea(frame: CGRect(x: 16, y: 80, width: 300, height: 120))
     area.tag = 2
     host.views[2] = area
     host.addSubview(area)
@@ -399,11 +407,30 @@ struct TextAreaProbeMain {
     s.fonts[2] = 18
     s.colours[2] = ExactSceneTextColour(light: 0x112233FF, dark: 0x112233FF)
     s.hints[2] = ExactSceneFieldHints(capitalization: 1, keyboard: 0, returnkey: 0, coloured: 1, light: 0x8899AAFF, dark: 0x8899AAFF)
+    s.insets[2] = ExactSceneFieldInsets(top: 3, right: 7, bottom: 5, left: 19)
     s.placeholders[2] = "Write, then fold"
     s.texts[2] = ""
     host.fieldFace(2)
     area.layoutIfNeeded()
     check(area.font?.pointSize == 18, "textarea font size must sync to 18pt")
+
+    s.hints[2]!.content_sizing = 1
+    area.setNeedsLayout()
+    area.layoutIfNeeded()
+    check(!area.isScrollEnabled, "a fitting composer must leave scrolling to its parent")
+    area.text = Array(repeating: "line", count: 14).joined(separator: "\n")
+    area.setNeedsLayout()
+    area.layoutIfNeeded()
+    check(area.isScrollEnabled, "an overflowing composer must scroll to keep its caret visible")
+    area.contentOffset.y = 24
+    area.text = ""
+    area.setNeedsLayout()
+    area.layoutIfNeeded()
+    check(!area.isScrollEnabled && area.contentOffset == .zero, "a cleared composer must return to its origin")
+    s.hints[2]!.content_sizing = 0
+    area.setNeedsLayout()
+    area.layoutIfNeeded()
+    check(area.isScrollEnabled, "a fixed textarea keeps native scrolling")
 
     // Placeholder is visible when text is empty, and hides once multiline text is synced.
     let placeholderLabel = area.subviews.compactMap { $0 as? UILabel }.first
@@ -411,23 +438,55 @@ struct TextAreaProbeMain {
     check(placeholderLabel?.isHidden == false, "placeholder must be visible when textarea text is empty")
     check(placeholderLabel?.text == "Write, then fold", "placeholder text mismatch")
 
+    check(area.textContainerInset == UIEdgeInsets(top: 3, left: 19, bottom: 5, right: 7)
+      && area.textContainer.lineFragmentPadding == 0, "textarea must edit inside its scene content box")
+    check(placeholderLabel?.frame.origin == CGPoint(x: 19, y: 3), "placeholder must use the same content origin")
+    s.insets[2] = nil
+    host.fieldFace(2)
+    area.layoutIfNeeded()
+    check(area.textContainerInset == .zero && placeholderLabel?.frame.origin == .zero,
+      "removing the scene insets must clear the editor and placeholder together")
+
     // 2. Controlled multiline value sync with embedded newlines hides placeholder.
     s.texts[2] = "Line 1\nLine 2"
     host.fieldFace(2)
     check(area.text == "Line 1\nLine 2", "textarea must preserve embedded newlines; got \(String(describing: area.text))")
     check(placeholderLabel?.isHidden == true, "placeholder must hide when textarea has text")
 
+    host.textFieldDidBeginEditing(single)
+    host.textFieldDidEndEditing(single)
+    check(g_posted_focus.isEmpty, "unsubscribed field must not post")
+    s.nodes[1]!.flags |= SceneFlag.fieldFocus
+    host.textFieldDidBeginEditing(single)
+    host.textFieldDidEndEditing(single)
+    check(g_posted_focus.count == 1 && g_posted_focus[0].0 == 1 && g_posted_focus[0].1 == .focus,
+      "single-line field must deliver only the subscribed focus event")
+    s.nodes[1]!.flags |= SceneFlag.fieldBlur
+    s.inertIds.insert(1)
+    host.textFieldDidBeginEditing(single)
+    s.inertIds.remove(1)
+    s.nodes[1]!.flags |= SceneFlag.disabled
+    host.textFieldDidBeginEditing(single)
+    s.nodes[1]!.flags &= ~SceneFlag.disabled
+    let stale = UITextField()
+    stale.tag = 1
+    host.textFieldDidEndEditing(stale)
+    check(g_posted_focus.count == 1, "stale, disabled and inert editors must not post")
+    host.textFieldDidEndEditing(single)
+    check(g_posted_focus.count == 2 && g_posted_focus.last?.1 == .blur,
+      "subscribed field must deliver blur once")
+
     // 3. Focus, multiline edit input delivery, and blur events.
     host.textViewDidBeginEditing(area)
-    check(g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
+    check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
     area.text = "Line 1\nLine 2\nLine 3"
     host.textViewDidChange(area)
     check(
-      g_posted_texts.last?.0 == 2 && g_posted_texts.last?.1 == "Line 1\nLine 2\nLine 3",
+      g_posted_texts.last?.0.node == 2 && g_posted_texts.last?.1 == "Line 1\nLine 2\nLine 3",
       "textarea edit must post full multiline string; got \(g_posted_texts)"
     )
     host.textViewDidEndEditing(area)
-    check(g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .blur, "textarea blur event must post")
+    check(g_posted_focus.count == 4 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .blur, "textarea blur event must post")
 
     // 4. IME composition guard (`markedTextRange != nil`): engine echo/assignment during active
     //    IME composition MUST NOT overwrite the live marked text until composition finishes!
@@ -454,11 +513,50 @@ struct TextAreaProbeMain {
     // Ending composition via unmarkText + selection change releases the postponed engine value.
     area.unmarkText()
     host.textViewDidChangeSelection(area)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    let deadline = Date().addingTimeInterval(2)
+    while host.composingFields[2] != nil && Date() < deadline {
+      RunLoop.main.run(mode: .default, before: deadline)
+    }
     check(
       area.text == "EngineOverwrite",
       "after IME composition ends, postponed engine value must settle; got \(String(describing: area.text))"
     )
+
+    // Drive UIKit's own edit callbacks through overflow and back. The mock
+    // scene acknowledges each accepted value before the next keystroke.
+    s.hints[2]!.content_sizing = 1
+    area.frame.size.height = 100
+    for insets: ExactSceneFieldInsets in [
+      .init(top: 3, right: 7, bottom: 5, left: 19),
+      .init(top: 0, right: 0, bottom: 0, left: 0),
+    ] {
+      s.insets[2] = insets
+      s.texts[2] = "A"
+      host.fieldFace(2)
+      area.selectedRange = NSRange(location: 1, length: 0)
+      let original = area.frame
+      for lines in [2, 3, 4, 5, 6, 5, 4, 3, 2, 1] {
+        let count = g_posted_texts.count
+        if lines > area.text.count { area.insertText("\n") } else { area.deleteBackward() }
+        let expected = "A" + String(repeating: "\n", count: lines - 1)
+        check(g_posted_texts.count == count + 1 && g_posted_texts.last?.1 == expected,
+          "each insert or delete must deliver the complete value once")
+        s.texts[2] = expected
+        host.fieldFace(2)
+        host.settleFields()
+        area.setNeedsLayout()
+        area.layoutIfNeeded()
+        check(area.selectedRange == NSRange(location: lines, length: 0),
+          "acknowledging a growing edit moved the caret")
+        check(area.frame == original, "the editor must leave frame ownership to layout")
+        if lines == 6 { check(area.isScrollEnabled, "editing through the cap must enable scrolling") }
+        if lines == 1 {
+          check(!area.isScrollEnabled && area.contentOffset == .zero,
+            "deleting back to one line must return scrolling to the parent")
+        }
+      }
+    }
+    s.hints[2]!.content_sizing = 0
 
     // 5. Readonly & disabled gating (`isEditable`, `shouldChangeTextIn`).
     s.nodes[2] = ExactSceneNode(
@@ -493,12 +591,26 @@ struct TextAreaProbeMain {
     changeArea.text = "Initial\nEdited"
     host.textViewDidChange(changeArea)
     check(g_posted_texts.count == countBefore, "change-only textarea must defer post until blur")
+    s.header.revision += 1
     host.textViewDidEndEditing(changeArea)
     check(
-      g_posted_texts.count == countBefore + 1 && g_posted_texts.last?.0 == 3
+      g_posted_texts.count == countBefore + 1 && g_posted_texts.last?.0.node == 3
+        && g_posted_texts.last?.0.revision == s.header.revision
         && g_posted_texts.last?.1 == "Initial\nEdited",
       "change-only textarea must flush draft on blur; got \(g_posted_texts)"
     )
+
+    for replace in [false, true] {
+      host.textViewDidBeginEditing(changeArea)
+      changeArea.text += "!"
+      host.textViewDidChange(changeArea)
+      check(host.textInputChangeDraftPending(UInt32(3)), "draft must exist before the scene changes")
+      s.header.revision += 1
+      if replace { s.nodes[3]?.generation += 1 } else { s.inertIds.insert(3) }
+      host.textViewDidEndEditing(changeArea)
+      check(g_posted_texts.count == countBefore + 1, "inert and replaced fields must drop drafts")
+      s.inertIds.remove(3)
+    }
 
     // 7. Row recycling cleanup via shared resetRecycledInput clears SceneTextArea state.
     host.resetRecycledInput(3, changeArea)
@@ -516,7 +628,15 @@ struct TextAreaProbeMain {
 fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let root = repo_root();
     let field_src = fs::read_to_string(root.join("apple/swift/Field.swift")).unwrap();
-    let area_src = fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap();
+    let events = fs::read_to_string(root.join("apple/swift/FieldEvents.swift")).unwrap();
+    let without_events = field_src;
+    let field_src = format!("{without_events}\n{events}");
+    let insets = fs::read_to_string(root.join("apple/swift/InsetTextField.swift")).unwrap();
+    let growing = fs::read_to_string(root.join("apple/swift/GrowingTextArea.swift")).unwrap();
+    let area_src = format!(
+        "{}\n{insets}\n{growing}",
+        fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
+    );
 
     let tmp = tempfile::tempdir().unwrap();
     let field_path = tmp.path().join("Field.swift");
@@ -537,6 +657,20 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "CANVAS_FIELD_EVENTS",
     ];
     compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
+
+    let core_bin = tmp.path().join("s2_textarea_core");
+    let core = &defines[..defines.len() - 1];
+    compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
+
+    // Omitting the selected event source leaves the unobserved editor's no-op in place.
+    let unobserved = tmp.path().join("Unobserved.swift");
+    let unobserved_bin = tmp.path().join("s2_textarea_unobserved");
+    fs::write(&unobserved, without_events).unwrap();
+    compile_swift(
+        &[&unobserved, &area_path, &harness_path],
+        core,
+        &unobserved_bin,
+    );
 
     // W1 negative control 1: bypassing the `input.markedTextRange != nil` IME guard in Field.swift
     // MUST fail the active IME composition test.
@@ -587,6 +721,19 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "S2 TextArea simulator probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         res.status
     );
+
+    let core = run_on_sim(&sim, &core_bin);
+    assert!(
+        core.status.success()
+            && String::from_utf8_lossy(&core.stdout).contains("S2_TEXTAREA_SIM_PASSED"),
+        "Core editor callbacks failed: {}",
+        String::from_utf8_lossy(&core.stderr)
+    );
+
+    let missing = run_on_sim(&sim, &unobserved_bin);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr)
+        .contains("single-line field must deliver only the subscribed focus event"));
 
     let res_ime = run_on_sim(&sim, &seed_ime_bin);
     assert!(

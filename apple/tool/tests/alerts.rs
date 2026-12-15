@@ -1,4 +1,8 @@
 //! Native alert and sheet presentation, authored actions, and the resident session's input.
+#[path = "alerts/action_duplicates.rs"]
+mod action_duplicates;
+#[path = "navigation/applier_helpers.rs"]
+mod applier_helpers;
 #[path = "../../../tools/browser/cargo.rs"]
 mod tools;
 use exact_apple_tool::{
@@ -363,7 +367,7 @@ final class Snapshot {
     }
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
         guard table == .dialog, activeNodes.contains(id), T.self == ExactSceneDialog.self else { return nil }
-        let d = ExactSceneDialog(node: id, kind: 1, commanded: 1, closedby: 1, title_offset: 0, title_count: 0)
+        let d = ExactSceneDialog(node: id, kind: 1, commanded: 1, closedby: 1, has_detents: 0, grabber: 0, title_or_detents_offset: 0, title_or_detents_count: 0)
         return d as? T
     }
 }
@@ -394,6 +398,7 @@ final class SessionView: UIView {
     var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     var snapshot: Snapshot? = Snapshot()
     var views: [UInt32: UIView] = [:]
+    var departingLayers = Set<CALayer>()
     var work: [String: [UInt32]] = [:]
     var events: [(UInt32, SceneNativeEvent)] = []
     var refusals: [String] = []
@@ -683,6 +688,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             if dialog_commands {
                 args.extend(["-D".into(), "DIALOG_COMMANDS".into()]);
             }
+            let applier_src = fs::read_to_string(root().join("apple/swift/Applier.swift"))
+                .map_err(|e| e.to_string())?;
+            let anim_path = dir.join("AnimHelpers.swift");
+            fs::write(
+                &anim_path,
+                applier_helpers::extract_applier_animation_helpers(&applier_src),
+            )
+            .map_err(|e| e.to_string())?;
             args.extend([
                 "-import-objc-header".into(),
                 dir.join("DialogProbe.h").display().to_string(),
@@ -691,6 +704,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 "-I".into(),
                 root().join("apple/include").display().to_string(),
                 dir.join("SceneReader.swift").display().to_string(),
+                anim_path.display().to_string(),
                 root()
                     .join("apple/swift/Dialogs.swift")
                     .display()

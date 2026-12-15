@@ -519,3 +519,115 @@ component App:
         "lazy /catering template must retain faqs locally and prune unused menu field"
     );
 }
+
+const DIALOG_COPIES: &str = include_str!("../tests/fixtures/dialog-copy.contract");
+
+#[test]
+fn cold_patch_skips_plans_with_scoped_ids() {
+    let manifest =
+        r#"{"name":"DialogCopy","app":{"id":"com.example.dialogcopy","name":"DialogCopy"}}"#;
+    let (dir, built) = build_app(manifest, DIALOG_COPIES, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let (html, _) = doc_script(dir.path(), "index.html");
+    assert!(
+        !html.contains("coldPatch=true"),
+        "scoped_ids plans must not enable coldPatch attribute skipping"
+    );
+    assert!(
+        html.contains("adopt(r,view())"),
+        "scoped_ids plans must adopt and stamp runtime instance_id attributes at boot"
+    );
+}
+
+#[test]
+fn cold_dialog_copies_read_their_own_enclosing_frame() {
+    let source = DIALOG_COPIES
+        .replace(
+            "state cleared = false",
+            r#"state cleared = prefix == "panes-workspace""#,
+        )
+        .replace(
+            "state count = 0",
+            r#"state count = prefix == "panes-workspace" ? 3 : 0"#,
+        );
+    let plan = contract::compile(&source).unwrap();
+    let snapshot = crate::projection::boot(plan, "/").unwrap();
+    for (id, expected) in [
+        ("panes-workspace-count", "3"),
+        ("panes-workspace-draft", "cleared"),
+        ("panes-activity-count", "0"),
+        ("panes-activity-draft", "draft"),
+    ] {
+        let views = snapshot.find_views_by_test_id(id);
+        assert_eq!(views.len(), 1, "{id}");
+        let view = snapshot.view_node(views[0]).unwrap();
+        assert_eq!(
+            view.props.str(exact_kernel_style::PropId::Text),
+            Some(expected),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn published_component_arms_use_their_lexical_option_and_row_bindings() {
+    let source = r#"
+type Entry = { name: string }
+source loadList() -> Entry[]:
+  url "http://127.0.0.1:9991/rows"
+source loadRecord() -> Entry:
+  url "http://127.0.0.1:9991/row"
+source saveRecord() -> Entry:
+  url "http://127.0.0.1:9991/save"
+  method "POST"
+
+component App:
+  resource loaded = loadList() as shape Entry[] else empty()
+  resource record = loadRecord() as shape Entry else empty(name="")
+  mutation saved as shape Entry
+  state compare = false
+  state rows = [Entry(name="Current")]
+  action save:
+    send saved = saveRecord()
+  action change:
+    compare = true
+  view:
+    column:
+      text loaded.length
+      text record.name
+      button "Save" press=save
+      button "Compare" press=change
+      Detail(line=Entry(name="Baseline"), previous=none)
+      for line in rows key=line.name:
+        Detail(line=line, previous=(compare ? some(Entry(name="Prior")) : none))
+
+component Detail(line: Entry, previous: Entry?):
+  view:
+    column:
+      match previous:
+        some(old):
+          if old.name != line.name:
+            text `${old.name} → ${line.name}`
+          for entry, index in [old, line] key=entry.name:
+            text `${index + 1} ${entry.name}`
+        none:
+          text "No earlier value"
+"#;
+    let manifest = r#"{"name":"Compare","app":{"id":"test.compare","name":"Compare"}}"#;
+    let (dir, built) = build_app(manifest, source, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let (_, js) = doc_script(dir.path(), "index.html");
+    assert!(js.contains("function _c0(k,$p)"));
+    assert!(
+        js.contains("equal(v1[0],$p[0][0])"),
+        "the guard must read the named option frame"
+    );
+    assert!(
+        js.contains("const v1=env.at(-1);"),
+        "the text binding must retain the same option frame"
+    );
+    assert!(
+        js.contains("String((x2+1))") || js.contains("String((x2 + 1))"),
+        "the keyed child must read its named index frame"
+    );
+}

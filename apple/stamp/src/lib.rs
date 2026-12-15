@@ -7,11 +7,13 @@
 
 pub mod classify;
 pub mod fs_confined;
+pub mod gesture;
 pub mod host_manifest;
 pub mod manifest_impact;
 pub mod plist;
 mod publication;
 pub mod stamp;
+pub mod vectors;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -140,3 +142,5 @@ impl fmt::Display for StampError {
 }
 
 impl std::error::Error for StampError {}
+
+pub use exact_core_link::clipboard_writer;

@@ -3,27 +3,25 @@ use crate::plan::Plan;
 use exact_plan::{Code, Opcode, Value};
 use std::collections::BTreeSet;
 
+pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> bool {
+    derive.unsettled
+        && crate::active::numeric(plan, derive.ty)
+        && plan.str(derive.name).starts_with("@argument:")
+}
+
 /// Each region is a frame, including branches that bind no row index.
 pub(crate) fn indexed(plan: &Plan) -> bool {
-    *plan.facts.indexed.get_or_init(|| indexed_fact(plan))
-}
-fn indexed_fact(plan: &Plan) -> bool {
-    crate::active::walk(
-        plan,
-        plan.bindings
+    *plan.facts.indexed.get_or_init(|| {
+        let bindings = plan.bindings.iter().map(|b| b.expr);
+        let regions = plan.regions.iter().flat_map(|r| [r.subject, r.key]);
+        let handlers = plan
+            .handlers
             .iter()
-            .map(|b| b.expr)
-            .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
-            .chain(
-                plan.handlers
-                    .iter()
-                    .flat_map(|h| h.args.iter().map(move |a| plan.arg(a).expr)),
-            )
-            .chain(plan.handlers.iter().map(|h| plan.action(h.action).body))
-            .collect(),
-    )
-    .iter()
-    .any(|i| i.op == Opcode::LoadIndex)
+            .flat_map(|h| crate::active::handler_codes(plan, &h));
+        crate::active::walk(plan, bindings.chain(regions).chain(handlers).collect())
+            .iter()
+            .any(|i| i.op == Opcode::LoadIndex)
+    })
 }
 
 pub(super) struct Navigation<'a> {
@@ -90,4 +88,23 @@ pub(super) fn reused(ops: &[exact_plan::bytecode::Instruction], id: usize) -> bo
         }
     }
     false
+}
+
+pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> {
+    let mut scope = scope.clone();
+    scope.alternatives = true;
+    scope.finite_items = true;
+    let lowered = lower_checked(plan, code, &scope, None, &mut false, None).ok()?;
+    lowered.value
+}
+
+pub(crate) fn id_text(plan: &Plan, code: Code, scope: &Scope) -> Option<super::IdText> {
+    let mut scope = scope.clone();
+    scope.alternatives = true;
+    scope.prove_id_text = true;
+    scope.string_choices = false;
+    scope.finite_items = false;
+    lower_checked(plan, code, &scope, None, &mut false, None)
+        .ok()?
+        .id_text()
 }

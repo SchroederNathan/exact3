@@ -1,6 +1,5 @@
 package exact.android
 
-import android.app.Activity
 import android.widget.FrameLayout
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
@@ -10,10 +9,12 @@ import java.nio.ByteBuffer
  * nodes (`P9`). Replaced by `dialogs/ExactDialogHost.kt` when `--has-dialogs` is `1`.
  */
 internal class ExactDialogHost(
-    @Suppress("UNUSED_PARAMETER") activity: Activity,
+    @Suppress("UNUSED_PARAMETER") activity: ExactActivity,
     @Suppress("UNUSED_PARAMETER") scene: SceneState,
     @Suppress("UNUSED_PARAMETER") measurer: TextMeasurer,
     @Suppress("UNUSED_PARAMETER") images: ImageStore,
+    @Suppress("UNUSED_PARAMETER") vectors: ExactVectorRenderer,
+    @Suppress("UNUSED_PARAMETER") themeState: ExactThemeState,
     @Suppress("UNUSED_PARAMETER") owner: OwnerGate,
     @Suppress("UNUSED_PARAMETER") handleProvider: () -> Long,
     @Suppress("UNUSED_PARAMETER") nowMsProvider: () -> Long,
@@ -21,14 +22,31 @@ internal class ExactDialogHost(
     @Suppress("UNUSED_PARAMETER") onPress: (Long, Int, Int) -> Unit,
     @Suppress("UNUSED_PARAMETER") onScrollReport: (ExactCanvasView, Int, Float) -> Unit,
     @Suppress("UNUSED_PARAMETER") onGestureCommit: (ExactCanvasView, Long, Int, Int, Int, String) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onCreateSheetFieldHost: (FrameLayout, ExactCanvasView?) -> ExactFieldHost,
+    @Suppress("UNUSED_PARAMETER") onCreateSheetFieldHost: (FrameLayout, ExactCanvasView?, () -> Boolean) -> ExactFieldHost,
     @Suppress("UNUSED_PARAMETER") onSheetLocalScroll: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onCaptureHostFieldFocus: () -> ExactFieldHost.SavedFieldFocus? = { null },
+    @Suppress("UNUSED_PARAMETER") onCaptureHostAxFocus: () -> Long = { 0L },
+    @Suppress("UNUSED_PARAMETER") onRestoreHostFocus: (ExactFieldHost.SavedFieldFocus?, Long) -> Unit = { _, _ -> },
+    @Suppress("UNUSED_PARAMETER") onDrainOwnerAndSettle: ((() -> Unit) -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onSurfaceActivityChanged: () -> Unit = {},
 ) {
     fun clear() {}
     fun isDialogOpen(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
+    fun hasDesiredOpenDialog(): Boolean = false
+    fun hasOpenDialog(): Boolean = false
     fun applyTail(@Suppress("UNUSED_PARAMETER") buf: ByteBuffer) {}
     fun sync(@Suppress("UNUSED_PARAMETER") darkMode: Boolean) {}
+    fun layoutFrame() {}
     fun invalidateCanvases() {}
-    fun onDarkModeChanged(@Suppress("UNUSED_PARAMETER") darkMode: Boolean) {}
+    fun onThemeChanged(@Suppress("UNUSED_PARAMETER") darkMode: Boolean) {}
+    fun onPausePredictiveBack() {}
+    fun onResumePredictiveBack() {}
+    fun cancelPredictiveBackImmediate() {}
+    fun onActivityActiveChanged(@Suppress("UNUSED_PARAMETER") active: Boolean) {}
+    fun syncAccessibilityTrackingBeforeDelta() {}
     fun onDestroy() {}
+
+    internal companion object {
+        const val ENABLED: Boolean = false
+    }
 }

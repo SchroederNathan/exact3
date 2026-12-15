@@ -86,6 +86,38 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
     SUPPORT.iter().find(own)?.0.strip_prefix("prop.")
 }
 
+/// Both Apple hosts read per-mount gates for property and layout transitions.
+pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
+    let appkit = host == crate::AdmissionHost::AppKit;
+    match key {
+        _ if rotation(key)
+            && !matches!(
+                host,
+                crate::AdmissionHost::UIKit
+                    | crate::AdmissionHost::AppKit
+                    | crate::AdmissionHost::AndroidCanvas
+            ) =>
+        {
+            None
+        }
+        "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
+        "style.transition" if !uikit && !appkit => Some(Metadata),
+        "style.layout_transition"
+            if !uikit && !appkit && host != crate::AdmissionHost::AndroidCanvas =>
+        {
+            None
+        }
+        "style.field_sizing" if !uikit => None,
+        "style.background_image" if !uikit && !appkit => None,
+        _ => lookup(key),
+    }
+}
+
+// The scene transform carries literal rotation for each mounted region row.
+fn rotation(key: &str) -> bool {
+    matches!(key, "style.rotate" | "style.rotate_axis")
+}
+
 /// The table's row of a key. An opcode has no row: admission asks the links' names for it
 /// where it counts the key.
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
@@ -94,7 +126,8 @@ pub(crate) fn lookup(key: &str) -> Option<Lower> {
             .filter(|f| exact_core_eval::calls::supports(*f))
             .map(|_| Literal);
     }
-    if key == "slots.init"
+    if rotation(key)
+        || key == "slots.init"
         || key
             .strip_prefix("types.kind.")
             .is_some_and(|name| exact_plan::TypeKind::from_name(name).is_some())

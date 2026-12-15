@@ -33,7 +33,10 @@
 # 54: check.finding, check.warning, fmt.unformatted (LLP 1223.003 D2).
 # 57: `exact build ios` adds release-requires-catalogue-link, signing-unavailable, and stamp-refused (LLP 1242 D3).
 # 58: `exact feedback audit` adds feedback.audit-incomplete (Authoring Diaries v2, snapback6 LLP 5000.033 Phase 2).
-ids = 58
+# 59: A build prerequisite missing on the developer host is an environment refusal.
+# 60: An offline push check cannot report a successful OTA publication (LLP 1209.002 D2).
+# 61: Report an incompatible OTA candidate as a release finding.
+ids = 61
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -728,6 +731,18 @@ linking on macOS with Xcode or a configured remote iOS host.
 """
 
 [[diagnostic]]
+id = "build.host-unavailable"
+layer = "cli"
+class = "environment"
+severity = "error"
+title = "The developer host is missing a build prerequisite"
+rule = """
+The host cannot build the requested target with its installed tools.
+The finding identifies the host-matrix refusal and the prerequisite to supply.
+Run `exact setup --check --json` to inspect `result.targets` (LLP 1209.002 D1).
+"""
+
+[[diagnostic]]
 id = "build.signing-unavailable"
 layer = "cli"
 class = "environment"
@@ -763,4 +778,27 @@ rule = """
 local code diff without a linked note or explicit acknowledgement. Record a note
 with `exact feedback note --for <id> --kind workaround --summary "..."` or clear
 with `exact feedback ack --receipt <id> --reason "..."`.
+"""
+
+[[diagnostic]]
+id = "push.unavailable"
+layer = "cli"
+class = "environment"
+severity = "error"
+title = "This CLI cannot publish an OTA update"
+rule = """
+A local distribution check cannot confirm publication. Use `exact push --check`
+for profile validation. Supply both --recovery and --candidate to check
+persisted-state compatibility. This command never signs or uploads an update.
+"""
+
+[[diagnostic]]
+id = "push.evolution-refused"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "The candidate fails OTA persisted-state compatibility"
+rule = """
+The recovery generation must be able to read the candidate's state.
+The finding identifies the incompatible surface (LLP 1209.000 D3).
 """

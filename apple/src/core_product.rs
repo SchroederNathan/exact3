@@ -34,7 +34,7 @@ const LINKS: exact_core_plan::Links = exact_core_link::dynamic(COLUMN);
 ))]
 const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
 #[cfg(any(not(exact_core_product), exact_apple_world))]
-const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
+pub(super) const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
 
 /// The session's engine: the core, with what this plan's links select and nothing else.
 #[cfg(all(exact_core_product, not(exact_apple_world)))]
@@ -47,10 +47,20 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 #[cfg(any(not(exact_core_product), exact_apple_world))]
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
-/// The column this host's sessions show. The host says none to the current engine, which
-/// then reads the `web` column; each core session is given the same one as its own input,
-/// so the two engines lay a plan out alike here and no session reads a process's switch.
+/// Keep per-app and stamped products on the same style metrics.
 pub(super) const COLUMN: Column = Column::Web;
+
+fn product(
+    plan: impl exact_core_plan::IntoPlan,
+    id: u64,
+    mut host: HostInputs,
+) -> Result<Interim, String> {
+    let links = LINKS.in_column(host.column);
+    if cfg!(target_os = "ios") {
+        host.column = Column::Ios;
+    }
+    Interim::product(plan, id, host, links)
+}
 
 /// The platform's plain measurer answering the core's styled request as the current
 /// engine's plain constructors have it answered: the runs' text at the first run's size.
@@ -112,10 +122,8 @@ pub(super) fn engine(
         all(feature = "tier2-text", exact_tier2_text)
     ))]
     let has_plan = plan.clone();
-    #[allow(unused_mut)]
-    let mut engine = Interim::product(plan, id, host, LINKS)?;
-    #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    let mut engine = product(plan, id, host)?;
+    prepare_apple(&mut engine);
     #[cfg(all(exact_core_product, not(exact_apple_world)))]
     maybe_enable_row_pairs(&mut engine, &has_plan);
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -137,10 +145,8 @@ pub(super) fn engine_in_app(
         platform: Box::new(Plain(measure)),
         column,
     };
-    #[allow(unused_mut)]
-    let mut engine = Interim::product(app.plan().clone(), id, host, LINKS)?;
-    #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    let mut engine = product(app.plan().clone(), id, host)?;
+    prepare_apple(&mut engine);
     #[cfg(not(exact_apple_world))]
     maybe_enable_row_pairs(&mut engine, app.plan());
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -165,10 +171,8 @@ pub(super) fn engine_styled_in_app(
         platform,
         column,
     };
-    #[allow(unused_mut)]
-    let mut engine = Interim::product(app.plan().clone(), id, host, LINKS)?;
-    #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    let mut engine = product(app.plan().clone(), id, host)?;
+    prepare_apple(&mut engine);
     #[cfg(not(exact_apple_world))]
     maybe_enable_row_pairs(&mut engine, app.plan());
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -199,13 +203,27 @@ pub(super) fn engine_styled(
         all(feature = "tier2-text", exact_tier2_text)
     ))]
     let has_plan = plan.clone();
-    #[allow(unused_mut)]
-    let mut engine = Interim::product(plan, id, host, LINKS)?;
-    #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    let mut engine = product(plan, id, host)?;
+    prepare_apple(&mut engine);
     #[cfg(all(exact_core_product, not(exact_apple_world)))]
     maybe_enable_row_pairs(&mut engine, &has_plan);
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     crate::tier2_text::install(&mut engine, &has_plan);
     Ok(engine)
+}
+
+#[cfg(exact_host_appkit)]
+pub const PAGE_LINKED: bool = match LINKS.data {
+    Some(data) => data.reads_page(),
+    None => false,
+};
+
+fn prepare_apple(engine: &mut Interim) {
+    engine.set_native_button_sizing(true);
+    // A newly constructed window is not key yet. Seed before the first open, including
+    // secondary windows that run their launch actions inside the constructor.
+    #[cfg(exact_host_appkit)]
+    if PAGE_LINKED {
+        engine.set_window_focus(false);
+    }
 }

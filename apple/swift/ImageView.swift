@@ -17,7 +17,12 @@ final class SceneImageView: UIImageView {
   var imageEdges: UInt32 = 0 {
     didSet { if imageEdges != oldValue { remountEdges() } }
   }
-  override var image: UIImage? {
+  override var preferredSymbolConfiguration: UIImage.SymbolConfiguration? {
+    didSet { backdrop?.1.preferredSymbolConfiguration = preferredSymbolConfiguration }
+  }
+  // UIKit can redraw an image returned by UIImageView.image after a fold.
+  // With extended edges the sharp content view alone owns the pixels.
+  var displayedImage: UIImage? {
     get { backdrop?.1.image ?? super.image }
     set {
       if let backdrop { backdrop.1.image = newValue } else { super.image = newValue }
@@ -32,14 +37,23 @@ final class SceneImageView: UIImageView {
     if imageEdges != 0 { remountEdges() }
   }
   private func remountEdges() {
-    let bitmap = image
+    let bitmap = displayedImage
     backdrop?.0.removeFromSuperview()
     backdrop = mountImageEdges(self, imageEdges)
+    backdrop?.1.preferredSymbolConfiguration = preferredSymbolConfiguration
     if backdrop != nil { super.image = nil }
-    image = bitmap
+    displayedImage = bitmap
     updateMode()
   }
 
+  #if VECTORS
+    weak var templateCatalogue: VectorCatalogue?
+    private func template(_ size: CGSize) -> UIImage? {
+      templateCatalogue?.templateImage(
+        source, points: max(17, size.width, size.height),
+        scale: max(1, traitCollection.displayScale))
+    }
+  #endif
   private weak var loader: ImageLoader?
   private var interest: (URL, UUID)?
   private var assetInterest: (NSString, UUID)?
@@ -72,7 +86,8 @@ final class SceneImageView: UIImageView {
     func clearImageScopeTint() { scopeTint = nil }
     private func applyImageTint() {
       tintColor =
-        (kind == 2 || image?.renderingMode == .alwaysTemplate ? authoredTint : nil) ?? scopeTint
+        (kind == 2 || displayedImage?.renderingMode == .alwaysTemplate ? authoredTint : nil)
+        ?? scopeTint
     }
   #endif
   deinit {
@@ -91,6 +106,7 @@ final class SceneImageView: UIImageView {
   /// previous source, so the entering item asks as a new view asks. The leaving item's request
   /// and natural-size callback are dropped by identity.
   func resetRecycledImage() {
+    preferredSymbolConfiguration = nil
     imageEdges = 0
     recycledImage = true
     frame = .zero
@@ -132,19 +148,17 @@ final class SceneImageView: UIImageView {
   func cancelImage() {
     cancelImageRequest()
     (deferredLazyLoad, deferredLazySize) = (false, nil)
-    (source, image, pixels, natural) = ("", nil, .zero, .zero)
+    (source, displayedImage, pixels, natural) = ("", nil, .zero, .zero)
   }
-  #if BACK_GUARDS
-    func retireImage(keepingDisplay: Bool) {
-      if !keepingDisplay {
-        cancelImage()
-        return
-      }
-      cancelImageRequest()
-      loader = nil
-      onNatural = nil
+  func retireImage(keepingDisplay: Bool) {
+    if !keepingDisplay {
+      cancelImage()
+      return
     }
-  #endif
+    cancelImageRequest()
+    loader = nil
+    onNatural = nil
+  }
   private func cancelImageRequest() {
     if !source.isEmpty { notifyImageMountRemoved(cancelled: interest != nil) }
     identity = UUID()
@@ -181,13 +195,13 @@ final class SceneImageView: UIImageView {
     }
     authoredTint = tint
     #if !COLOUR_SCOPES
-      let nextTint = kind == 2 || image?.renderingMode == .alwaysTemplate ? tint : nil
+      let nextTint = kind == 2 || displayedImage?.renderingMode == .alwaysTemplate ? tint : nil
       if tintColor != nextTint { tintColor = nextTint }
     #endif
     let (changed, wasRenewed) = (self.source != source || self.kind != kind, renewed)
     renewed = false
     if changed {
-      let previous = image
+      let previous = displayedImage
       let previousSize = natural
       let retain = !wasRenewed && !source.isEmpty && self.kind != 2 && kind != 2
       cancelImage()
@@ -195,19 +209,23 @@ final class SceneImageView: UIImageView {
       self.kind = kind
       self.loader = loader
       if retain {
-        image = previous
+        displayedImage = previous
         natural = previousSize
       }
       if source.isEmpty { onNatural?(nil) }
       if kind == 2 {
-        image = UIImage(systemName: source)
-        if image == nil {
+        #if VECTORS
+          displayedImage = template(initialSize ?? bounds.size) ?? UIImage(systemName: source)
+        #else
+          displayedImage = UIImage(systemName: source)
+        #endif
+        if displayedImage == nil {
           NSLog(
             "Exact refused image: unknown system symbol %@; choose an installed system symbol",
             source)
         }
-        natural = image?.size ?? .zero
-        if natural.width > 0 && natural.height > 0 { onNatural?(natural) }
+        natural = displayedImage?.size ?? .zero
+        if !source.isEmpty { onNatural?(displayedImage == nil ? nil : natural) }
       }
     }
     #if COLOUR_SCOPES
@@ -221,6 +239,11 @@ final class SceneImageView: UIImageView {
   override func layoutSubviews() {
     if backdrop != nil && edgeBinding?.isActive != true { remountEdges() }
     super.layoutSubviews()
+    #if VECTORS
+      if kind == 2, let resized = template(bounds.size), displayedImage !== resized {
+        displayedImage = resized
+      }
+    #endif
     if kind != 2 { requestIfSized(false, in: bounds.size) }
     updateMode()
   }
@@ -242,7 +265,7 @@ final class SceneImageView: UIImageView {
   }
   private func requestIfSized(_ changed: Bool, in points: CGSize) {
     guard let loader = loader, !source.isEmpty else { return }
-    if lazyLoading && loadPriority == .behind && kind == 0 && image == nil {
+    if lazyLoading && loadPriority == .behind && kind == 0 && displayedImage == nil {
       deferredLazyLoad = true
       deferredLazySize = points
       return
@@ -268,17 +291,22 @@ final class SceneImageView: UIImageView {
       self.assetInterest = nil
       switch result {
       case .success(let loaded):
-        self.image = loaded.image
+        self.displayedImage = loaded.image
         #if COLOUR_SCOPES
           self.applyImageTint()
         #else
-          self.tintColor = self.image?.renderingMode == .alwaysTemplate ? self.authoredTint : nil
+          self.tintColor =
+            self.displayedImage?.renderingMode == .alwaysTemplate ? self.authoredTint : nil
         #endif
         self.natural = loaded.natural
         self.decodedOnMain = loaded.decodedOnMain
         if self.fit == 5 { self.updateMode() }
         self.onNatural?(loaded.natural)
       case .failure(let error):
+        guard (error as? URLError)?.code != .cancelled,
+          (error as NSError).code != NSURLErrorCancelled
+        else { return }
+        self.onNatural?(nil)
         #if DEVELOPMENT
           self.loadFailure = error.localizedDescription
         #endif
@@ -296,6 +324,8 @@ final class SceneImageView: UIImageView {
     } else if kind == 1 {
       if let (key, ticket) = assetInterest { loader.cancelAsset(key, ticket) }
       assetInterest = loader.loadAsset(source, pixels: size, priority: loadPriority, done: finish)
+    } else if kind == 0 {
+      onNatural?(nil)
     }
   }
   #if DEVELOPMENT
@@ -307,9 +337,10 @@ final class SceneImageView: UIImageView {
         "class": String(describing: type(of: self)),
         "frame": [frame.minX, frame.minY, frame.width, frame.height],
         "mode": contentMode.rawValue, "clips": clipsToBounds, "accessible": isAccessibilityElement,
-        "label": accessibilityLabel ?? "", "hasImage": image != nil,
-        "pixelWidth": image?.cgImage?.width ?? 0, "pixelHeight": image?.cgImage?.height ?? 0,
-        "decodeMain": decodedOnMain, "renderingMode": image?.renderingMode.rawValue ?? -1,
+        "label": accessibilityLabel ?? "", "hasImage": displayedImage != nil,
+        "pixelWidth": displayedImage?.cgImage?.width ?? 0,
+        "pixelHeight": displayedImage?.cgImage?.height ?? 0,
+        "decodeMain": decodedOnMain, "renderingMode": displayedImage?.renderingMode.rawValue ?? -1,
         "tintRed": tintColor == .red,
       ]
     }
@@ -318,3 +349,7 @@ final class SceneImageView: UIImageView {
 
 @MainActor @inline(__always)
 func mountImageEdges<T: UIView>(_: T, _: UInt32) -> (UIView, UIImageView)? { nil }
+
+@MainActor func resolvedSceneImage(_ view: UIImageView) -> UIImage? {
+  (view as? SceneImageView)?.displayedImage ?? view.image
+}

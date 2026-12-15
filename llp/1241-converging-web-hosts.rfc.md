@@ -61,12 +61,25 @@ Shipping `exact-cli` and `session/web/` have zero dependencies on `exact-web`, `
 ### D3. Wave 3 — Beta Native-Module Web Loader in `web/` (`LLP 1209.003`)
 
 1. Add pay-for-use web package bundling in `web/` that reads only the packages reachable from the plan's `modules` table and emits their `modules/packages/*/web/*.mjs` adapters with the `implementation(context)` host contract (preserving `<WebView>` mounting and `auth-callback` messaging).
+   An interface package may omit its companion design. Typed package reads and writes run after commit and share shape checks with app exports. A failed write can still refresh its reads. Only a valid reply triggers the continuation.
+   The web publisher projects each Contract argument through its declared type before calling the JavaScript adapter. Package commands capture those values when the action reaches the call and dispatch them in order after the turn commits. A routed document imports the module host and its adapters from the publication root, so a direct visit to a nested URL can call the same operations as the home page. Single-page and embedded builds import the files relative to their entry point.
 2. Migrate `modules/packages/keyboard/web/keyboard-host.test.mjs` and `modules/registry/tests/betapkg_web_browser.test.mjs` to qualify all 13 Beta packages directly inside `exact-static-web` publications while confirming **0 B** added to `apps/hello` and `apps/notes` routes that invoke no package.
 
 ### D4. Wave 4 — Composable Gestures and `motion.wasm` in `web/` (`LLP 1215`)
 
+The release packer builds `exact-web-motion` for `wasm32-unknown-unknown`
+and pins its `motion.wasm` in a target-neutral `web-motion` archive. When
+a published plan selects motion, the CLI installs that part and checks the
+module's exports before emitting it. A Hello build fetches only core. The
+developer host needs neither a Rust installation nor a checkout to publish
+a Contract gesture. An explicit `EXACT_WEB_MOTION_WASM` selects a local
+module subject to the same export checks.
+
 1. Relocate `host/web-js/motion/` (`exact-web-js-motion`) to `web/motion/` (`exact-web-motion`, keeping its `exact-motion` single-source Rust core and `codec.rs` ABI intact).
 2. Wire `web/` to admit `gesture="..."` (`PropId::Dataset` `"exact-gesture"`), `detentrelease`, `swiperight`/`swipeleft`, `transformrelease`/`transformgeometry`, `pan`/`panrelease`, `longpress`, `dblclick`, and `reorderdrop`, lazily fetching `motion.wasm` + gesture glue **only** on documents that declare them (**0 B** on `apps/hello` and static/form pages).
+   Each mounted `transformDragFor` handle reports its clip’s inner width and height followed by its photo’s untransformed border-box width and height. It reports on mount and when either size changes. Handles in repeated rows resolve their own named ancestor. The first contact opens a shared pan and pinch recognizer for that photo. Pinching preserves the photo point under the fingers. The last release sends the settled translation, scale and their velocities to the handle. Cancellation, removal or reuse restores any presentation the gesture still owns and retires its recognizer.
+   A layout `pan` handler receives incremental movement in viewport CSS pixels. Its optional `panrelease` handler receives velocity in CSS pixels per second after the final movement, or zero on both axes when the browser cancels a recognized contact. The innermost layout handler owns the primary drag. Browser scrolling follows the authored `touch-action`. This path uses DOM pointer events and needs no Wasm.
+   A publication with a gesture program includes the runtime module and its Wasm asset. A committed DOM insertion registers its gesture program. Removing an element or reusing it for a new key retires its program and pending input. Moving an existing keyed element preserves its program.
 3. Port `apple-gestures-parity.test.mjs`, `motion-gesture-e2e.test.mjs`, `motion-gesture-program.test.mjs`, `motion-visibility.test.mjs`, and `LLP 1215.004` drag-to-reorder checks onto `web/` and re-anchor `LLP 1215.001`–`1215.004` properties.
 
 ### D5. Wave 5 — Oracle Cutover, `tools/browser/` Prune, and Deletion of `host/web*`
@@ -82,3 +95,10 @@ Shipping `exact-cli` and `session/web/` have zero dependencies on `exact-web`, `
 | **Brotli regression on static/routed web pages** | Pulling world bridge, package loader, or `motion.wasm` glue into default `exact-static-web` documents violates `LLP 1172.011` E1 (`P9`). | Gate each wave on `web/ratchets/fixture_root_*.toml`, `apps/hello`, and `apps/notes` Brotli ceilings with strict `0 B` delta when unconfigured. |
 | **Breaking shared `tools/browser/` callers** | Deleting `host/web/` while `tools/browser/launch.mjs` still imports `host/web/{beside,build}.mjs` breaks 194 test files repo-wide. | Decouple `tools/browser/launch.mjs` first in Wave 1 and verify with `web`, `session/web`, `modules/registry`, `gpu`, and `game` browser tests before touching `host/web/`. |
 | **Silently dropping Web features** | Deleting `host/web-js/` before `apps/plant-life`, the 13 Beta packages, or `LLP 1215` gestures run on `web/` regresses Beta Web deliverables. | Each capability has its own blocking wave and end-to-end verification property (`1241/embedded-world-on-static-web`, `1241/beta-packages-on-static-web`, `1241/composable-gestures-on-static-web`) required before Wave 5 deletion. |
+
+
+## Sandboxed preview documents
+
+A standalone publication may embed a literal HTTPS or loopback HTTP URL with a literal sandbox. A passive frame emits an iframe directly. The publisher admits the sandbox tokens `allow-scripts`, `allow-forms` and `allow-same-origin`. Bound URLs and frames that retain their origin require a dedicated preview origin declared in the app manifest. The manifest sets either `web_previews.origin` or a nonempty `web_previews.origins` list. A literal URL contributes its own origin to the document policy. A bound URL admits the fixed list, including on pages with only scalar state and buttons. The document sets `frame-src` to the approved origins before the first frame. A frame that retains its origin loads only on a separate origin. An HTTP preview that retains its origin requires an HTTP editor.
+
+Each mounted interactive preview owns a browsing context. Changing its URL replaces that context. After each load, the publisher gives the current document a new message port using the declared target origin. Only strings on that port reach the frame’s Contract `message` handler. Removing, replacing or navigating the frame retires the previous port. The HTML sandbox, Content Security Policy and window messaging rules define these browser boundaries ([HTML iframe](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-iframe-element), [CSP source matching](https://www.w3.org/TR/CSP3/#match-url-to-source-expression), [web messaging](https://html.spec.whatwg.org/multipage/web-messaging.html)).

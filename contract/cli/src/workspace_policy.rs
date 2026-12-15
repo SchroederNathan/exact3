@@ -392,6 +392,18 @@ pub(crate) fn read_static_data_bytes(
     Ok(bytes)
 }
 
+/// Read manifest or localization bytes under the caller's workspace policy.
+pub(crate) fn read_app_bytes(
+    policy: Option<&mut ActivePolicy>,
+    root: &Path,
+    path: &Path,
+) -> io::Result<Vec<u8>> {
+    match policy {
+        Some(active) => read_bounded_under(Some(active), root, path, false).map(String::into_bytes),
+        None => std::fs::read(path),
+    }
+}
+
 /// Failure modes for bounded static-data reads under optional [`WorkspacePolicy`].
 pub(crate) enum StaticDataReadError {
     OutsidePolicyRoot,
@@ -456,6 +468,28 @@ pub(crate) fn read_for_diagnostics(
         return read_bounded_under(Some(active), &root, &canon, false).ok();
     }
     std::fs::read_to_string(path).ok()
+}
+
+/// Attaching a checked source to a diagnostic observes the same root and byte
+/// bounds as reading it for a fix. The captured bytes may exist only in an editor.
+pub(crate) fn diagnostic_source(
+    policy: Option<&mut ActivePolicy>,
+    path: &Path,
+    captured: Option<&std::sync::Arc<str>>,
+) -> Option<String> {
+    let Some(text) = captured else {
+        return read_for_diagnostics(policy, path);
+    };
+    if let Some(active) = policy {
+        let remaining = active
+            .max_total_read_bytes
+            .saturating_sub(active.total_read_bytes);
+        if !path.starts_with(&active.root) || text.len() > active.max_file_bytes.min(remaining) {
+            return None;
+        }
+        active.total_read_bytes += text.len();
+    }
+    Some(text.to_string())
 }
 
 fn read_relative_bounded(

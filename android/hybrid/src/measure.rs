@@ -1,11 +1,15 @@
 //! Android Tier-1 styled text measurement trait, session-local cache, and fallback double (`P12`).
 use exact_engine_api::{Measurement, Metrics, StyledPlatform};
-use exact_scene::text::AxisOffer;
-use std::cell::RefCell;
+use exact_scene::text::{AxisOffer, ResolvedStyle};
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// Maximum cached styled text measurement entries per session.
 const MEASURE_CACHE_CAP: usize = 4096;
+// The requests kept at capacity leave at least three quarters of the table free.
+const RECENT: u32 = MEASURE_CACHE_CAP as u32 / 4;
 
 /// Platform text measurer passed from Android (or a hostless test double).
 pub trait AndroidMeasure: 'static {
@@ -39,6 +43,26 @@ pub trait AndroidMeasure: 'static {
             font_weight,
             line_height,
             tabular_nums,
+            max_width,
+        )
+    }
+
+    /// The on-device measurer uses every run. Hostless adapters keep their single-style fallback.
+    fn measure_paragraph(
+        &self,
+        text: &str,
+        style: ResolvedStyle,
+        _runs: &[u8],
+        max_width: f32,
+    ) -> Metrics {
+        self.measure_styled(
+            text,
+            style.font_size,
+            style.font_weight,
+            style.font_family,
+            style.font_style as u8 != 0,
+            style.line_height.unwrap_or(0.0),
+            style.font_variant_numeric & 1 != 0,
             max_width,
         )
     }
@@ -84,9 +108,11 @@ impl AndroidMeasure for FixedMeasure {
     }
 }
 
-#[derive(Hash, PartialEq, Eq)]
-struct MeasureKey {
-    text: String,
+#[derive(PartialEq, Eq)]
+struct MeasureKey<'a> {
+    text: Cow<'a, str>,
+    #[cfg(any(feature = "inline-text", not(exact_native)))]
+    runs: Vec<u8>,
     size_bits: u32,
     weight: u16,
     family: u16,
@@ -96,33 +122,67 @@ struct MeasureKey {
     width_bits: u32,
 }
 
+impl Hash for MeasureKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Hash the style and byte count together. Equality checks the complete key.
+        state.write_u64(u64::from(self.size_bits) << 32 | u64::from(self.width_bits));
+        state.write_u64(
+            u64::from(self.line_bits) << 32 | u64::from(self.family) << 16 | u64::from(self.weight),
+        );
+        state.write_u64(
+            (self.text.len() as u64) << 2 | u64::from(self.italic) << 1 | u64::from(self.tabular),
+        );
+        state.write(self.text.as_bytes());
+        #[cfg(any(feature = "inline-text", not(exact_native)))]
+        self.runs.hash(state);
+    }
+}
+
 pub(crate) struct CachedMeasure<M: AndroidMeasure> {
     inner: M,
-    cache: RefCell<HashMap<MeasureKey, Metrics>>,
+    cache: RefCell<HashMap<MeasureKey<'static>, (Metrics, Cell<u32>)>>,
+    clock: Cell<u32>,
+    last_hit: Cell<u32>,
 }
 
 impl<M: AndroidMeasure> CachedMeasure<M> {
     pub(crate) fn new(inner: M) -> Self {
         Self {
             inner,
-            cache: RefCell::new(HashMap::with_capacity(512)),
+            cache: RefCell::new(HashMap::new()),
+            clock: Cell::new(0),
+            last_hit: Cell::new(0),
         }
     }
 }
 
 impl<M: AndroidMeasure> StyledPlatform for CachedMeasure<M> {
     fn measure(&self, r: &Measurement<'_>) -> Metrics {
-        let mut combined = String::new();
-        for run in r.runs {
-            combined.push_str(&run.text);
-        }
-        let style = r.runs.first().map_or(r.paragraph.strut, |run| run.style);
-        let font_size = style.font_size;
-        let font_weight = style.font_weight;
-        let font_family = style.font_family;
-        let italic = style.font_style as u8 != 0;
-        let line_height = style.line_height.unwrap_or(0.0);
-        let tabular = u32::from(style.font_variant_numeric) & 1 != 0;
+        let mut runs = Vec::new();
+        let (combined, style) =
+            if cfg!(any(feature = "inline-text", not(exact_native))) && r.runs.len() > 1 {
+                let mut combined = String::new();
+                let mut end = 0u32;
+                for run in r.runs {
+                    combined.push_str(&run.text);
+                    // Android spans index UTF-16 code units. The same bytes key the cache
+                    // and reach TextMeasurer, so changing a later run invalidates the measure.
+                    end += run.text.encode_utf16().count() as u32;
+                    let style = run.style;
+                    runs.extend_from_slice(&end.to_le_bytes());
+                    runs.extend_from_slice(&style.font_size.to_le_bytes());
+                    runs.extend_from_slice(&style.font_weight.to_le_bytes());
+                    runs.extend_from_slice(&style.font_family.to_le_bytes());
+                    runs.push(style.font_style as u8);
+                    runs.push(style.font_variant_numeric & 1);
+                }
+                (Cow::Owned(combined), r.paragraph.strut)
+            } else {
+                r.runs.first().map_or_else(
+                    || (Cow::Borrowed(""), r.paragraph.strut),
+                    |run| (Cow::Borrowed(run.text.as_ref()), run.style),
+                )
+            };
         let max_width = match r.width {
             AxisOffer::Definite(w) => w,
             AxisOffer::MinContent => 0.0,
@@ -130,32 +190,57 @@ impl<M: AndroidMeasure> StyledPlatform for CachedMeasure<M> {
         };
         let key = MeasureKey {
             text: combined,
-            size_bits: font_size.to_bits(),
-            weight: font_weight,
-            family: font_family,
-            italic,
-            line_bits: line_height.to_bits(),
-            tabular,
+            #[cfg(any(feature = "inline-text", not(exact_native)))]
+            runs,
+            size_bits: style.font_size.to_bits(),
+            weight: style.font_weight,
+            family: style.font_family,
+            italic: style.font_style as u8 != 0,
+            line_bits: style.line_height.unwrap_or(0.0).to_bits(),
+            tabular: style.font_variant_numeric & 1 != 0,
             width_bits: max_width.to_bits(),
         };
-        if let Some(&cached) = self.cache.borrow().get(&key) {
-            return cached;
+        let now = self.clock.get().checked_add(1).unwrap_or_else(|| {
+            // Rebase the last window without making old entries look recent.
+            let offset = u32::MAX - RECENT;
+            self.last_hit
+                .set(self.last_hit.get().saturating_sub(offset));
+            for (_, used) in self.cache.borrow().values() {
+                used.set(used.get().saturating_sub(offset));
+            }
+            RECENT + 1
+        });
+        self.clock.set(now);
+        if let Some((cached, used)) = self.cache.borrow().get(&key) {
+            used.set(now);
+            self.last_hit.set(now);
+            return *cached;
         }
-        let metrics = self.inner.measure_styled(
-            &key.text,
-            font_size,
-            font_weight,
-            font_family,
-            italic,
-            line_height,
-            tabular,
-            max_width,
-        );
+        #[cfg(any(feature = "inline-text", not(exact_native)))]
+        let runs = key.runs.as_slice();
+        #[cfg(all(not(feature = "inline-text"), exact_native))]
+        let runs = runs.as_slice();
+        let metrics = self
+            .inner
+            .measure_paragraph(&key.text, style, runs, max_width);
+        // An adapter may have requested other measurements in the meantime.
+        let now = self.clock.get();
         let mut map = self.cache.borrow_mut();
         if map.len() >= MEASURE_CACHE_CAP {
-            map.clear();
+            if now - self.last_hit.get() <= RECENT {
+                map.retain(|_, (_, used)| now - used.get() <= RECENT);
+            } else {
+                map.clear();
+            }
         }
-        map.insert(key, metrics);
+        let owned = MeasureKey {
+            text: Cow::Owned(key.text.into_owned()),
+            ..key
+        };
+        map.insert(owned, (metrics, Cell::new(now)));
         metrics
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -9,9 +9,8 @@ use exact_plan::{
     StackMemberKind, Stdlib, TypeKind, Value, FORMAT_DIGEST,
 };
 
-/// A small but complete plan: a counter slot, a derive, a resource, an
-/// action with a write, a timer, a root node with a text binding, and a
-/// `if` region with two arms.
+/// Exercise state, derivation, a resource, a timed write, a text binding
+/// and both arms of a conditional in one plan.
 fn sample() -> Plan {
     let mut b = PlanBuilder::new(0xdead_beef, 0x1234);
     let number = b.primitive(TypeKind::Number);
@@ -75,6 +74,106 @@ fn a_plan_round_trips_and_its_bytes_are_canonical() {
     assert_eq!(decoded, plan);
     assert_eq!(decoded.encode(), bytes, "re-encoding is byte-identical");
     assert_eq!(sample().encode(), bytes, "building twice is byte-identical");
+}
+
+#[test]
+fn paginated_resources_negotiate_and_validate_before_loading() {
+    use exact_plan::{asm::Arg, table_id};
+    let mut builder = PlanBuilder::new(0, 0);
+    let cursor = builder.primitive(TypeKind::String);
+    let page = builder.option(cursor);
+    let pages = builder.list_with_maximum(page, core::num::NonZeroU32::new(3));
+    let mut expr = Asm::new();
+    expr.load_param(0);
+    let param = builder.code(expr);
+    let resource = builder.resource("feed", "fetch", &[param], pages, None);
+    let key = builder.constant(&Value::list(vec![]));
+    let plain = builder.plan().clone();
+    assert_eq!(plain.populated_tables_mask() & table_id::PAGINATED_MASK, 0);
+    let base = Plan::decode_admitted::<{ table_id::BASE_MASK }>(&plain.encode()).unwrap();
+    assert!(base.resource_pages.is_empty());
+    builder.resource_pages(resource, cursor, key, param, 3);
+    let mut more = Asm::new();
+    more.op(Opcode::MoreResource, &[Arg::Idx(resource.0)]);
+    let body = builder.code(more);
+    builder.action("next", &[], &[], body);
+    let plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    assert_eq!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::RESOURCE_PAGES,
+            table: "resource_pages",
+        })
+    );
+    let decoded =
+        Plan::decode_admitted::<{ table_id::BASE_MASK | table_id::PAGINATED_MASK }>(&bytes)
+            .unwrap();
+    assert_eq!(decoded, plan);
+    let refuse = |mutate: fn(&mut Plan)| {
+        let mut bad = plan.clone();
+        mutate(&mut bad);
+        assert!(Plan::decode(&bad.encode()).is_err(), "accepted {bad:?}");
+    };
+    refuse(|bad| bad.resource_pages[0].max_pages = 0);
+    refuse(|bad| bad.resource_pages[0].max_pages = 4);
+    refuse(|bad| bad.resource_pages[0].cursor_ty = bad.type_(bad.resources[0].ty).elem.unwrap());
+    refuse(|bad| bad.resource_pages[0].query_key_expr.len = 0);
+    refuse(|bad| bad.resource_pages[0].next_expr.len = u32::MAX);
+    refuse(|bad| bad.resource_pages[0].query_key_expr = bad.resource_pages[0].next_expr);
+    refuse(|bad| bad.resource_pages[0].next_expr = bad.actions[0].body);
+    refuse(|bad| bad.resource_pages.push(bad.resource_pages[0].clone()));
+    refuse(|bad| bad.resources[0].keep = true);
+    refuse(|bad| bad.resources[0].context = 1);
+    refuse(|bad| bad.args[0].expr = bad.actions[0].body);
+    refuse(|bad| bad.resources[0].gate = bad.resources[0].args);
+    let mut orphan = plan.clone();
+    orphan.resource_pages.clear();
+    let bytes = orphan.encode();
+    let missing_page = Err(PlanError::BadCode {
+        table: "actions",
+        row: 0,
+        field: "body",
+        error: CodeError::BadIndex {
+            pc: 0,
+            table: "resource_pages",
+            index: resource.0,
+        },
+    });
+    assert_eq!(Plan::decode(&bytes), missing_page);
+    assert_eq!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&bytes),
+        missing_page
+    );
+
+    let mut builder = PlanBuilder::from_plan(plan);
+    let home = builder.route("home", "/", None, false, false);
+    let info = builder.route("info", "/info", Some(home), false, false);
+    builder.set_route_presentation(info, exact_plan::RoutePresentation::Sheet, "");
+    builder.route_inspector(info);
+    let both = builder.finish().unwrap();
+    let bytes = both.encode();
+    const ROUTES: u128 = table_id::BASE_MASK | table_id::COMPONENT_MASK;
+    const PAGES: u128 = table_id::PAGINATED_MASK;
+    assert_eq!(table_id::ROUTE_INSPECTORS, 58);
+    assert_eq!(
+        Plan::decode_admitted::<{ ROUTES | PAGES }>(&bytes).unwrap(),
+        both
+    );
+    assert!(matches!(
+        Plan::decode_admitted::<ROUTES>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::RESOURCE_PAGES,
+            ..
+        })
+    ));
+    assert!(matches!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK | PAGES }>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::ROUTE_INSPECTORS,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -460,6 +559,11 @@ fn host_event_kinds_round_trip_through_the_enum_codec() {
         EventKind::Swipeleft,
         EventKind::Scrolldragstart,
         EventKind::Scrolldragend,
+        EventKind::Keyboardgeometrychange,
+        EventKind::Dragstart,
+        EventKind::Dragend,
+        EventKind::Dragover,
+        EventKind::Pancancel,
     ] {
         let mut plan = sample();
         plan.handlers[0].event = event;
@@ -637,6 +741,38 @@ fn mutations_require_a_global_option_slot_of_their_result_type() {
             slot: 0,
         },
     );
+}
+
+#[test]
+fn value_text_validates_utf8_across_blocks_and_at_the_declared_end() {
+    let broken: &[&[u8]] = &[
+        &[0x80],
+        &[0xc0, 0xaf],
+        &[0xe0, 0x9f, 0xbf],
+        &[0xed, 0xa0, 0x80],
+        &[0xf0, 0x8f, 0xbf, 0xbf],
+        &[0xf4, 0x90, 0x80, 0x80],
+        &[0xf5, 0x80, 0x80, 0x80],
+        &[0xf0, 0x9f, 0x92],
+    ];
+    for pad in 0..192 {
+        let prefix = "x".repeat(pad);
+        let text = format!("{prefix}é日📬\u{10ffff}{}", "🦉".repeat(40));
+        let value = Value::str(&text);
+        assert_eq!(Value::from_bytes(&value.to_bytes()).unwrap(), value);
+        for bad in broken {
+            for tail in [0, 128] {
+                let mut bytes = Value::str(&"x".repeat(pad + bad.len() + tail)).to_bytes();
+                let start = bytes.len() - tail - bad.len();
+                bytes[start..start + bad.len()].copy_from_slice(bad);
+                // Even a continuation just beyond a truncated value belongs to the next read.
+                bytes.push(0x80);
+                let mut reader = Reader::new(&bytes);
+                assert_eq!(Value::decode(&mut reader), Err(PlanError::BadUtf8));
+                assert_eq!(reader.u8(), Ok(0x80));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1123,17 +1259,13 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
     assert_eq!(same, plan);
 }
 
-/// Format-7 (`LLP 1248` D4) replaces Format-6's dense all-tables encoding and
-/// 4-tier digest matrix with a single core ABI digest (`FORMAT_DIGEST`),
-/// `header_mask`-first conditional header + optional `EXT_FEATURES` per-table
-/// negotiation, `pool_mask`, sparse ascending `(table_id:8, row_count:24)`
-/// directory, and fail-closed `Plan::decode_admitted::<ADMITTED>`. Every
-/// plan-reading host (Apple, Android, web, Linux, Windows, terminal) moves
-/// together on the Format-7 cutover.
+/// Format 7 uses a core ABI digest, a conditional header and per-table feature
+/// negotiation (LLP 1248 D4). Adding the cancellation event changes the core
+/// digest for all plan readers and writers (LLP 1215.003 D1).
 #[test]
 fn the_format_digest_is_pinned() {
     assert_eq!(
-        FORMAT_DIGEST, 0x2932ab6ad178ca74,
+        FORMAT_DIGEST, 0x9b9df4f7f2bff7fe,
         "the plan format digest moved: if intended, name the break and the hosts that move"
     );
 }

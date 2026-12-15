@@ -8,7 +8,8 @@ fn authored(property: &str) -> String {
         "-exact-press-opacity-to" => "button \"Label\" testId=id\n      :active\n        opacity=value".into(),
         "resize" => "textarea aria-label=\"Field\" testId=id resize=(true ? value : value)".into(),
         "field-sizing" => "textarea aria-label=\"Field\" testId=id field-sizing=value".into(),
-        "outline" | "outline-style" =>
+        "outline" => "input aria-label=\"Field\" testId=id outline=(value ? \"none\" : \"2px solid #2563eb\")".into(),
+        "outline-style" =>
             format!("input aria-label=\"Field\" testId=id {property}=(value ? \"none\" : \"unset\")"),
         "-exact-control-size" | "-exact-corner-style" =>
             format!("button \"Label\" testId=id {property}=value"),
@@ -44,6 +45,7 @@ fn authored(property: &str) -> String {
         "scroll-timeline" | "scroll-timeline-name" | "scroll-timeline-axis" | "scroll-snap-type" =>
             format!("view overflow=\"auto\" width=32 height=32 testId=id {property}=value\n      view width=64 height=64"),
         "zoom" => "iframe \"https://fixture.example/\" testId=id zoom=value".into(),
+        "-exact-glass-tint" => format!(r#"box backgroundMaterial="glass" testId=id {property}=value"#),
         "-exact-safe-area" => "view role=\"tabpanel\" testId=id -exact-safe-area=value".into(),
         "-exact-mode" => "text \"Label\" testId=id color=\"ink\" -exact-mode=value".into(),
         "vertical-align" => "text\n      image \"app:/picture.png\" testId=id vertical-align=value".into(),
@@ -62,6 +64,7 @@ fn examples(property: &str) -> Option<(&'static str, &'static str)> {
     Some(match property {
         "flex" => ("1 0 auto", "0 1 auto"),
         "padding" | "margin" => ("4px 8px", "2px 6px"),
+        "-exact-scroll-edge-effect" | "-exact-scroll-edge-effect-style" => ("soft", "hard"),
         "content-visibility" => ("visible", "auto"),
         "contain-intrinsic-height" => ("auto 32px", "auto 48px"),
         "resize" => ("none", "vertical"),
@@ -99,6 +102,7 @@ fn examples(property: &str) -> Option<(&'static str, &'static str)> {
         "font-stretch" => ("75%", "125%"),
         "-exact-drag-timeline" => ("--first x", "--second y"),
         "-exact-safe-area" => ("top", "bottom"),
+        "-exact-safe-area-ignore" => ("container top", "keyboard bottom"),
         "-exact-translate-velocity" => ("2 4", "4 8"),
         "mask" => ("none", "url(#mask)"),
         "marker-start" | "marker-mid" | "marker-end" | "marker" => ("none", "url(#arrow)"),

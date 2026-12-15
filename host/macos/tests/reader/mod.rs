@@ -3,16 +3,28 @@ use super::{exercise_window, fs, workspace_root};
 #[test]
 #[ignore = "builds a signed macOS reader and exercises WebKit and Core layout"]
 fn bundled_reader_resizes_and_blocks_scripts() {
-    let out = workspace_root().join("target/macos-reader-window");
+    exercise_reader(false);
+}
+
+#[test]
+#[ignore = "builds an AppKit mailbox and measures bundled and changing WebKit bodies"]
+fn list_reader_resizes_and_blocks_scripts_on_worker() {
+    exercise_reader(true);
+}
+
+fn exercise_reader(worker: bool) {
+    let out = workspace_root().join(if worker {
+        "target/macos-worker-reader-window"
+    } else {
+        "target/macos-reader-window"
+    });
     let app = tempfile::tempdir().unwrap();
     fs::write(
         app.path().join("app.json"),
         r#"{"app":{"name":"Reader","id":"org.example.reader"}}"#,
     )
     .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        r#"component App:
+    let mut source = r#"component App:
   state showing = true
   state body = "data:text/html,%3Cstyle%3Ebody{margin:0;height:90px}%3C/style%3EShort"
   action next:
@@ -36,17 +48,44 @@ fn bundled_reader_resizes_and_blocks_scripts() {
       iframe src=body sandbox="" width="100%" testId="inline"
       if showing:
         iframe "/message.html" sandbox="" width="100%" testId="message"
+"#.to_owned();
+    if worker {
+        source = source.replace(
+            "  state showing",
+            "  state rows = range(200)\n  state showing",
+        );
+        source.push_str(
+            r#"      list virtualized=true width="100%" height=128 testId="rows":
+        for i in rows key=`row-${i}`:
+          row width="100%" height=32 testId=`row-${i}`:
+            text `Message ${i}`
 "#,
-    )
-    .unwrap();
+        );
+    }
+    fs::write(app.path().join("app.contract"), source).unwrap();
     fs::write(app.path().join("message.html"), r#"<style>
-body { margin: 0 } p { margin: 0; height: 312px } @media(max-width: 550px) { p { height: 486px } }
+body { margin: 0 } p { margin: 0; height: 312px }
+@media (max-width: 440px) {
+  body { height: 80px; border: 6px solid }
+  p { height: 100px }
+}
+@media (min-width: 441px) and (max-width: 500px) { p { height: 486px } }
+@media (min-width: 501px) and (max-width: 550px) {
+  p { position: absolute; top: 50px; height: 140px }
+}
+@media (min-width: 551px) and (max-width: 625px) { p { float: left; height: 150px } }
+@media (min-width: 626px) and (max-width: 675px) { p { margin: 23px 0 37px; height: 100px } }
+@media (min-width: 676px) and (max-width: 725px) {
+  html { padding: 7px 0 31px; border: 3px solid }
+  p { height: 100.25px }
+}
+@media (min-width: 726px) and (max-width: 775px) { html { height: 100% } }
 </style><p><a href="about:blank#jump">Local message</a></p><script>document.body.innerHTML = 'Script ran'</script>"#).unwrap();
     let _home = exercise_window(
         app.path(),
         &out,
         "Reader",
-        include_str!("../ReaderWindow.swift"),
+        &include_str!("../ReaderWindow.swift").replace("expectWorker", &worker.to_string()),
         false,
     );
 }

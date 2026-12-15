@@ -5,11 +5,8 @@ version.workspace = true
 license.workspace = true
 publish = false
 
-[lib]
-name = "exact_apple_session"
-crate-type = ["staticlib", "rlib"]
-
 [features]
+clipboard-writer = ["dep:exact-pkg-clipboard"]
 captured-archive = []
 canvas-draw = ["exact-core-engine/canvas-draw", "dep:exact-engine-carrier", "dep:exact-canvas", "dep:exact-text"]
 ibex-carrier = ["dep:exact-js-ibex", "dep:exact-js-api"]
@@ -18,6 +15,7 @@ tier2-text = ["dep:exact-text-coretext", "dep:exact-text", "dep:exact-layout"]
 tier2-stress-lab = ["tier2-text", "dep:exact-text-typeset"]
 
 [dependencies]
+exact-pkg-clipboard = { path = "../modules/packages/clipboard", optional = true }
 exact-canvas = { path = "../canvas", optional = true }
 exact-engine-carrier = { path = "../engine/carrier", optional = true }
 exact-js-api = { path = "../js/api", optional = true }
@@ -42,6 +40,7 @@ exact-scene = { path = "../scene" }
 serde_json = "1"
 exact-core-fetch = { path = "../engine/core-fetch" }
 exact-image-api = { path = "../engine/api/images" }
+exact-markdown = { path = "../markdown" }
 
 [target.'cfg(exact_core_no_std)'.dependencies]
 exact-engine-api = { path = "../engine/api" }
@@ -55,6 +54,11 @@ exact-core-link = { path = "../engine/core-link" }
 # pull `exact-core-link`, `exact-runner`, or `exact-kernel` (P9).
 [target.'cfg(all(exact_core_product, exact_core_dynamic))'.dependencies]
 exact-core-link = { path = "../engine/core-link" }
+
+[target.'cfg(all(target_vendor = "apple", not(exact_core_product), not(exact_core_no_std)))'.dependencies]
+core-foundation = "0.10.1"
+core-foundation-sys = "0.8.7"
+exact-plan-observe = { path = "../plan/observe" }
 
 [dev-dependencies]
 contract = { path = "../contract/cli" }

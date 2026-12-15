@@ -82,6 +82,7 @@ struct Locations {
 /// [`CoreEngine::compiled`] builds each engine without recompiling.
 pub struct Compiled {
     directory: PathBuf,
+    manifest: PathBuf,
     plan: Plan,
     locations: Rc<Locations>,
     declarations: Declarations,
@@ -162,6 +163,7 @@ impl Compiled {
         let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
         Ok(Self {
             directory: directory.into(),
+            manifest: map.compiled_app_root().join("app.json"),
             plan,
             locations: Rc::new(Locations { table, uses }),
             declarations,
@@ -287,24 +289,49 @@ impl CoreEngine {
 
     /// Construct a development [`CoreEngine`] from a precompiled [`Compiled`] app.
     pub fn compiled(app: &Compiled, session: u64) -> Result<Self, String> {
-        let host = HostInputs {
-            viewport: DEFAULT_VIEWPORT,
-            platform: Box::new(Monospace),
-            column: exact_core_plan::StyleColumn::Web,
-        };
-        let mut engine = Self::new_origin(app.plan.clone(), session, host, false)?;
-        engine.inspect.dev = Some(Box::new(DevState::from_compiled(app, DEFAULT_VIEWPORT)));
-        Ok(engine)
+        Self::development(app, session, false, false)
     }
 
     /// Construct a development [`CoreEngine`] with account sources admitted and enabled.
     pub fn compiled_with_accounts(app: &Compiled, session: u64) -> Result<Self, String> {
-        let host = HostInputs {
-            viewport: DEFAULT_VIEWPORT,
-            platform: Box::new(Monospace),
-            column: exact_core_plan::StyleColumn::Web,
+        Self::development(app, session, true, false)
+    }
+
+    /// Authored tests can exercise actions without presenting the native scene.
+    pub fn compiled_for_test(app: &Compiled, session: u64, accounts: bool) -> Result<Self, String> {
+        Self::development(app, session, accounts, true)
+    }
+
+    fn development(
+        app: &Compiled,
+        session: u64,
+        accounts: bool,
+        test: bool,
+    ) -> Result<Self, String> {
+        use exact_core_plan::StyleColumn;
+        let plan = exact_core_plan::PlanRef::new(app.plan.clone());
+        let links = |column| exact_core_link::development(&plan, column, accounts);
+        let start = |column, links| {
+            let host = HostInputs {
+                viewport: DEFAULT_VIEWPORT,
+                platform: Box::new(Monospace),
+                column,
+            };
+            Self::selected(&plan, session, host, links)
         };
-        let mut engine = Self::new_with_accounts(app.plan.clone(), session, host)?;
+        let portable = start(StyleColumn::Web, links(StyleColumn::Web));
+        let mut engine = match (portable, test) {
+            #[cfg(not(exact_native))]
+            (Err(_), true) => {
+                let writer = exact_core_link::app_clipboard_writer(&plan, &app.manifest)?;
+                let ios = Links {
+                    native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
+                    ..links(StyleColumn::Ios)
+                };
+                start(StyleColumn::Ios, ios.with_clipboard_writer(writer))?
+            }
+            (result, _) => result?,
+        };
         engine.inspect.dev = Some(Box::new(DevState::from_compiled(app, DEFAULT_VIEWPORT)));
         Ok(engine)
     }
@@ -362,7 +389,6 @@ where
         if declaration == exact_core_plan::lists::VIEW {
             return None;
         }
-        let orig_declaration = declaration;
         let use_id = use_id_for(session.core(), id);
         #[cfg(debug_assertions)]
         if !self.plan().component_uses.is_empty() {
@@ -375,7 +401,7 @@ where
             .map(|snap| snap.node_tokens(node))
             .unwrap_or_default();
         let dev = self.inspect.dev.as_mut()?;
-        let source = dev.at_node(orig_declaration)?;
+        let source = dev.at_node(declaration)?;
         let instance = use_id.and_then(|u| {
             let (path, range) = dev.locations.uses.as_ref()?.get(ComponentUsesId(u))?;
             let path = path.to_path_buf();
@@ -395,6 +421,7 @@ where
             .as_ref()
             .and_then(|_| dev.locations.table.contract_revision().map(str::to_owned));
         Some(Site {
+            declaration: Some(declaration),
             source,
             tokens,
             contract_revision,
@@ -421,23 +448,39 @@ where
                     exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave => {
                         EventKind::Hover
                     }
+                    exact_scene::NativeEvent::PointerDown => EventKind::Pointerdown,
+                    exact_scene::NativeEvent::PointerMove => EventKind::Pointermove,
+                    exact_scene::NativeEvent::PointerUp => EventKind::Pointerup,
                     exact_scene::NativeEvent::SwipeRight => EventKind::Swiperight,
                     exact_scene::NativeEvent::SwipeLeft => EventKind::Swipeleft,
                     exact_scene::NativeEvent::DetentRelease => EventKind::Detentrelease,
                     exact_scene::NativeEvent::HeightRelease => EventKind::Heightrelease,
                     exact_scene::NativeEvent::TransformRelease => EventKind::Transformrelease,
+                    exact_scene::NativeEvent::TransformGeometry => EventKind::Transformgeometry,
                     exact_scene::NativeEvent::DoubleTap => EventKind::Dblclick,
                     exact_scene::NativeEvent::LongPress => EventKind::Longpress,
+                    exact_scene::NativeEvent::Pan => EventKind::Pan,
+                    exact_scene::NativeEvent::PanCancel => EventKind::Pancancel,
                     exact_scene::NativeEvent::PanRelease => EventKind::Panrelease,
                     exact_scene::NativeEvent::ReorderDrop => EventKind::Reorderdrop,
                     exact_scene::NativeEvent::Focus => EventKind::Focus,
                     exact_scene::NativeEvent::Blur => EventKind::Blur,
                     exact_scene::NativeEvent::Contextmenu => EventKind::Contextmenu,
+                    exact_scene::NativeEvent::DragStart => EventKind::Dragstart,
+                    exact_scene::NativeEvent::DragEnd => EventKind::Dragend,
+                    exact_scene::NativeEvent::LocalDrop
+                    | exact_scene::NativeEvent::LocalDropPreviewed => EventKind::Drop,
+                    exact_scene::NativeEvent::LocalEnter => EventKind::Dragenter,
+                    exact_scene::NativeEvent::LocalOver => EventKind::Dragover,
+                    exact_scene::NativeEvent::LocalLeave => EventKind::Dragleave,
                     exact_scene::NativeEvent::ControlInput => EventKind::Input,
                     exact_scene::NativeEvent::ControlChange => EventKind::Change,
                     exact_scene::NativeEvent::Load => EventKind::Load,
+                    exact_scene::NativeEvent::ImageError => EventKind::Error,
                     exact_scene::NativeEvent::Message => EventKind::Message,
+                    exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
+                    exact_scene::NativeEvent::Refresh => EventKind::Refresh,
                 },
             ),
             Event::Press { node } => (*node, EventKind::Press),
@@ -1109,9 +1152,16 @@ where
         Ok(edit.changed_lines())
     }
 
-    /// Observe whether any visible host node in `visible` evaluates `FailedResource`/
-    /// `FailureResource` (for `resource`) or `FailedMutation`/`FailureMutation` (for `mutation`)
-    /// while that target is currently failed.
+    /// Whether the current request is extending the committed page chain.
+    pub fn pending_more(&self, name: &str) -> bool {
+        self.session
+            .as_ref()
+            .and_then(|session| session.resource_tail(name))
+            .is_some_and(|[_, _, pending, _, _]| pending == exact_plan::Value::Bool(true))
+    }
+
+    /// Observe whether a visible node reads the active resource or mutation failure.
+    /// For a paginated resource, the read must match the failed head or tail.
     pub fn failure_read(
         &self,
         visible: &[u32],
@@ -1179,7 +1229,12 @@ fn subject_reads(
                 | Opcode::PendingResource
                 | Opcode::FailedResource
                 | Opcode::FailureResource
-                | Opcode::CurrentResource => {
+                | Opcode::CurrentResource
+                | Opcode::HasMoreResource
+                | Opcode::CappedResource
+                | Opcode::PendingMoreResource
+                | Opcode::FailedMoreResource
+                | Opcode::FailureMoreResource => {
                     out.extend(plan.resources.get(at).map(|r| plan.str(r.name).to_string()))
                 }
                 Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation => {

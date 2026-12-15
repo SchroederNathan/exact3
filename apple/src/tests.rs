@@ -34,6 +34,59 @@ fn hello_at(id: u64, width: f32, height: f32, font: f32) -> Session {
     Session::boot::<true>(&plan.encode(), id, width, height, font, Box::new(Measured)).unwrap()
 }
 
+#[test]
+fn seeded_haptic_commands_drain_once_in_order_without_consuming_other_commands() {
+    let label = contract::compile("component App\n  view\n    text \"haptic\"\n").unwrap();
+    assert!(!exact_core_plan::haptic_commands_required(&label));
+    let plan = contract::compile(
+        r#"component App
+  state unknown = "unregistered"
+  action play
+    haptic("impact-soft")
+    reload()
+    haptic(unknown)
+    haptic("success")
+    haptic("impact-soft")
+  view
+    button "Play" press=play
+"#,
+    )
+    .unwrap();
+    assert!(exact_core_plan::haptic_commands_required(&plan));
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 1, 390., 700., 17., Box::new(Measured)).unwrap();
+    let frame = presented(&mut s);
+    let target = frame
+        .nodes
+        .iter()
+        .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
+        .unwrap();
+    assert!(s.post(Event::Press { node: target.node }));
+
+    extern "C" fn record(ctx: *mut c_void, kind: u8) {
+        unsafe { (*ctx.cast::<Vec<u8>>()).push(kind) }
+    }
+    let drain = |session: &mut Session| {
+        let mut cues = Vec::<u8>::new();
+        unsafe {
+            exact_session_take_haptics(session, ptr::from_mut(&mut cues).cast(), Some(record));
+        }
+        cues
+    };
+    assert!(drain(&mut s).is_empty(), "posting cannot play a cue");
+    assert!(s.run(), "{}", s.error);
+    let kinds: Vec<_> = drain(&mut s)
+        .into_iter()
+        .map(|code| exact_plan::HAPTIC_KINDS[usize::from(code)])
+        .collect();
+    assert_eq!(kinds, ["impact-soft", "success", "impact-soft"]);
+    assert!(drain(&mut s).is_empty());
+    assert_eq!(
+        s.engine().unwrap().engine.drain_terminal_commands(),
+        [("reload".to_string(), vec![])]
+    );
+}
+
 /// What a counter publishes over its boot, two presses, a resize, and a refusal's whole resend.
 fn published() -> Vec<Revision> {
     let source = "component Counter\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    column\n      text \"Hello world\"\n      button press=increment\n        text `${count}`\n";
@@ -784,4 +837,73 @@ fn exact_session_text_accepts_null_empty_utf8_buffer_and_rejects_null_nonempty()
         Ok("")
     );
     assert!(unsafe { crate::captured_session::read(ptr::null(), 1) }.is_err());
+}
+
+#[test]
+fn a_page_table_does_not_require_list_seek() {
+    let plan = contract::compile(
+        r#"
+type Page = { token: string? }
+component App:
+  resource feed = fetch(cursor) pages cursor: string next p => p.token limit 3 as shape Page
+  view:
+    text feed.length.toString()
+"#,
+    )
+    .unwrap();
+    let mut registry = crate::links::Registry::core();
+    registry.select_requests();
+    registry.check_session_bytes(&plan.encode()).unwrap();
+}
+
+/// The system hands an app URLs only in schemes it registers, cold (the first open) and warm.
+/// Each opens its location: a triple slash, an authority read as the first segment, any case.
+#[test]
+fn a_url_in_a_registered_scheme_opens_its_location_cold_and_warm() {
+    let source = include_str!("../../apps/web-fixture/routes/app.contract");
+    let plan = contract::compile(source).unwrap().encode();
+    let mut s =
+        Session::boot_inputs::<true, false>(&plan, 5, 390., 700., 17., Box::new(Measured)).unwrap();
+    for (url, location) in [
+        ("lab:///items/1", "/items/1"),
+        ("lab://items/b?q=second", "/items/b?q=second"),
+        ("LAB:///about", "/about"),
+        ("exact3://items/2", "/items/2"),
+        ("exact3-routes://people/ada", "/people/ada"),
+    ] {
+        assert!(s.open(url), "{url}: {}", s.error);
+        assert_eq!(s.engine().unwrap().url(), location, "{url}");
+    }
+    // A web URL is not one the system hands an app by scheme; it stays as it is and is refused.
+    let web = "https://routes.example/items/3";
+    assert_eq!(strip_app_scheme(web), web);
+    assert!(!s.open(web));
+    assert_eq!(s.engine().unwrap().url(), "/people/ada");
+}
+
+#[test]
+fn list_reveal_wire_keeps_the_row_and_distinguishes_alignment_from_signed_offsets() {
+    use exact_core_engine::RevealPosition::{Align, Offset};
+    let row = u32::MAX;
+    let wire = |position| host_command_wire(HostCommand::Reveal(row, position)).collect::<Vec<_>>();
+    assert_eq!(
+        wire(Align {
+            block: 2,
+            inline: 3,
+            smooth: false
+        }),
+        [(30, row)]
+    );
+    assert_eq!(
+        wire(Align {
+            block: 2,
+            inline: 1,
+            smooth: true
+        }),
+        [(38, row)]
+    );
+    for offset in [-7f32, 0., 9.5, f32::MAX] {
+        let bits = offset.to_bits();
+        assert_eq!(wire(Offset(bits)), [(bits ^ f32::INFINITY.to_bits(), row)]);
+    }
 }

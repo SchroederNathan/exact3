@@ -6,7 +6,7 @@ use crate::vocab::no_std_prelude::*;
 use core::any::Any;
 use exact_core::keyed::{instances::Instances, schedule::Interval, tree::Node};
 use exact_core::{CoreFault, SlotId, Turn};
-use exact_core_regions::template::Template;
+use exact_core_regions::template::{component_scopes, Template};
 use exact_plan::{NodesId, Plan, Value};
 
 pub(crate) type RegionTemplate = fn(
@@ -15,7 +15,26 @@ pub(crate) type RegionTemplate = fn(
     Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str>;
 
-/// The keyed region operations; a product without a region names none.
+/// The admission and mount operations are selected together for regional descriptions.
+pub struct DescriptionMargins {
+    pub(crate) accepts: fn(&Plan, &exact_plan::NodesRow, &str) -> bool,
+    pub(crate) mount: fn(&Plan, &mut Turn<'_>, SlotId, Option<&Value>) -> Result<(), CoreFault>,
+}
+
+/// The renderer shares these operations so each region needs only one pointer to them.
+pub struct RegionTree {
+    pub attach: fn(&mut Turn<'_>, SlotId) -> Result<(), CoreFault>,
+    pub reconcile: fn(
+        &mut Turn<'_>,
+        SlotId,
+        Vec<Node<Value>>,
+        &Instances<Value>,
+        &mut Instances<Value>,
+        &crate::Repeated<'_>,
+    ) -> Result<(), CoreFault>,
+}
+
+/// Keyed renderer operations selected by products with regions.
 #[derive(Clone, Copy)]
 pub struct RegionLinks {
     pub shape: crate::RegionShape,
@@ -28,16 +47,10 @@ pub struct RegionLinks {
         Option<&'static crate::ColumnLink>,
         Option<RegionTemplate>,
     ) -> Result<Box<dyn Any>, String>,
-    pub attach: fn(&mut Turn<'_>, SlotId) -> Result<(), CoreFault>,
-    pub reconcile: fn(
-        &mut Turn<'_>,
-        SlotId,
-        Vec<Node<Value>>,
-        &Instances<Value>,
-        &mut Instances<Value>,
-        &crate::Repeated<'_>,
-    ) -> Result<(), CoreFault>,
+    pub tree: &'static RegionTree,
     pub render: crate::RegionRender,
+    /// Implied margins for fixed description tags mounted by this region renderer.
+    pub descriptions: Option<&'static DescriptionMargins>,
     /// A plan whose regions are all conditional links no kept rows.
     pub kept: Option<crate::KeptLinks>,
 }
@@ -62,15 +75,20 @@ pub(crate) fn in_forest(
     }
 }
 
-/// The template of a plan's regions. `ROWS` are the rows with no unit an arm may declare:
-/// the bits of [`crate::UNREAD_ROWS`] its product selects.
+/// The template of a plan's regions. `ROWS` selects the bindings, layout kinds
+/// and component calls an arm can declare.
 pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    unit: Option<&'static crate::StyleUnit>,
+    unit: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str> {
     Template::declared(
         p,
+        if const { ROWS & crate::COMPONENTS != 0 } {
+            component_scopes(p)
+        } else {
+            Vec::new()
+        },
         |n| selected_layout_kind::<LISTS, ROWS>(p, n),
         |b| {
             // A literal no host here reads is nobody's: an arm publishes none, and the
@@ -163,7 +181,7 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
 
 pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    styles: Option<&'static crate::StyleUnit>,
+    styles: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
     shape::<LISTS, ROWS>(p, styles, columns).map(drop)
@@ -181,8 +199,17 @@ pub(super) fn lower<const ROWS: u32>(
 }
 
 impl crate::RegionLinks {
-    /// This link for a plan that declares the rows with no unit `ROWS` names. Not the
-    /// panel link's, whose lowering wraps this one ([`crate::tab_regions_with`]).
+    /// Install the implied margins of fixed description tags on each region mount.
+    pub const fn with_descriptions(mut self) -> Self {
+        self.descriptions = Some(&DescriptionMargins {
+            accepts: crate::tags::conditional_scope,
+            mount: crate::tags::mount,
+        });
+        self
+    }
+
+    /// Select the same regional features for admission and lowering.
+    /// [`crate::tab_regions_with`] wraps the lowering to place panels.
     pub(crate) const fn with_rows<const ROWS: u32>(self) -> Self {
         Self {
             shape: check::<false, ROWS>,

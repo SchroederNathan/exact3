@@ -11,6 +11,7 @@ use alloc::boxed::Box;
 /// leading in each column.
 struct Row {
     sizes: [f32; BODY_COUNT],
+    ios_pitches: [f32; BODY_COUNT],
     weights: [u16; 4],
     leading: [u32; 4],
 }
@@ -82,6 +83,7 @@ pub(super) fn valid(id: u16) -> bool {
 /// mark and a body change's visit of the marked boxes. A session without the link runs
 /// none of them.
 pub struct Named {
+    lengths: &'static [[f32; BODY_COUNT]],
     start: fn(&mut ComputedStyle, Start) -> Result<(), CoreFault>,
     id: fn(&str) -> Option<u16>,
     hold: fn(NamedStyles) -> Box<Held>,
@@ -100,6 +102,7 @@ pub(crate) type Restyle = fn(
 ) -> Result<(), CoreFault>;
 /// The link every session whose links are not selected holds.
 pub const NAMED_STYLES: NamedStyles = &Named {
+    lengths: &[],
     start,
     id,
     hold,
@@ -114,6 +117,26 @@ pub const BODY_READERS: NamedStyles = &Named {
     id: |_| None,
     ..*NAMED_STYLES
 };
+
+/// Products that use a body-dependent box metric share the body invalidation set.
+pub const WITH_LENGTHS: NamedStyles = &Named {
+    lengths: LENGTHS,
+    ..*NAMED_STYLES
+};
+pub const LENGTHS_ONLY: NamedStyles = &Named {
+    lengths: LENGTHS,
+    ..*BODY_READERS
+};
+
+pub(super) fn valid_length(id: u8) -> bool {
+    usize::from(id) < LENGTHS.len()
+}
+
+impl Named {
+    pub fn has_length(&self, id: u8) -> bool {
+        usize::from(id) < self.lengths.len()
+    }
+}
 
 /// What a session holds of the named styles where its links select them, behind one
 /// pointer: the link, and the boxes whose size starts from a named style.
@@ -288,6 +311,14 @@ pub struct Start {
 #[derive(Clone, Copy, Default)]
 pub struct FontColumn(u8, Option<NamedStyles>);
 impl FontColumn {
+    pub(super) fn length(self, id: u8, body: BodyFont) -> Result<f32, CoreFault> {
+        let row = self
+            .1
+            .and_then(|styles| styles.lengths.get(usize::from(id)))
+            .ok_or(CoreFault::InvalidPlan)?;
+        Ok(ramp(row, body.points()))
+    }
+
     pub(super) fn tracks_body(self) -> bool {
         self.1.is_some()
     }
@@ -379,6 +410,7 @@ impl FontStart {
     pub(super) fn set_leading(&mut self, v: StyleValue) -> Result<(), CoreFault> {
         (self.leading_kind, self.leading) = match v {
             StyleValue::Length(n) => (LeadingKind::Points, (n as f32 / 64.).to_bits()),
+            StyleValue::Points(n) => (LeadingKind::Points, n),
             StyleValue::Factor(n) => (LeadingKind::Number, n),
             StyleValue::Auto => (LeadingKind::Normal, 0),
             _ => return Err(MalformedStyle),
@@ -397,7 +429,8 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
         body,
     } = named;
     let row = ROWS.get(usize::from(id)).ok_or(MalformedStyle)?;
-    style.set_font_points(ramp(&row.sizes, body.points()).min(cap))?;
+    let size = ramp(&row.sizes, body.points());
+    style.set_font_points(size.min(cap))?;
     style.inherits &= !2;
     let index = usize::from(column);
     if shorthand {
@@ -411,7 +444,13 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
         }
     }
     if !own_leading && (shorthand || style.text.start.leading_kind == LeadingKind::Fallback) {
-        style.text.start.leading = row.leading[index];
+        // The preferred font's pitch supplies a ratio, so a capped or
+        // inherited size scales its line box along with the face.
+        style.text.start.leading = if index == IOS_COLUMN {
+            (ramp(&row.ios_pitches, body.points()) / size).to_bits()
+        } else {
+            row.leading[index]
+        };
         style.text.start.leading_kind = if shorthand {
             LeadingKind::Shorthand
         } else {

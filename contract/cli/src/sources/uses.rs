@@ -48,13 +48,12 @@ impl Loader<'_, '_> {
         unique: &[HashMap<(Kind, String), String>],
         found: &[(Kind, String)],
     ) -> Option<&contract_syntax::ModuleDecl> {
-        let brought = |u: usize, m: &contract_syntax::ModuleDecl| {
-            let to = unique[u].get(&(Kind::Call, m.name.clone()));
-            to.is_some_and(|to| found.iter().any(|(k, f)| *k == Kind::Call && f == to))
-        };
+        let (_, call) = found.iter().find(|(kind, _)| *kind == Kind::Call)?;
         (self.units.iter().enumerate())
             .flat_map(|(u, unit)| unit.file.modules.iter().map(move |m| (u, m)))
-            .find(|&(u, m)| m.data_only && brought(u, m))
+            .find(|&(u, m)| {
+                m.data_only && unique[u].get(&(Kind::Call, m.name.clone())) == Some(call)
+            })
             .map(|(_, m)| m)
     }
 
@@ -300,19 +299,24 @@ impl Loader<'_, '_> {
     /// same install from every directory.
     pub(super) fn specifier(&self, from: usize, to: usize) -> Option<String> {
         let spec = self.candidate_specifier(from, to)?;
-        let dir = self.sources.paths[from]
+        let importer = &self.sources.paths[from];
+        let importer = importer
             .canonicalize()
-            .ok()?
-            .parent()?
-            .to_path_buf();
+            .ok()
+            .or_else(|| crate::cx::missing_file_key(importer))?;
         let mut policy = self.cx.policy.clone();
-        let resolved = crate::resolve::resolve_in(
-            policy.as_mut(),
+        let resolved = crate::resolve::resolve_reading_in(
+            crate::resolve::ResolveInputs {
+                policy: policy.as_mut(),
+                contract_overlays: Some(&self.cx.contract_overlays),
+            },
             &spec,
-            &dir,
+            importer.parent()?,
             &self.sources.origins[from],
             self.app_root,
             &mut Vec::new(),
+            self.declaration_files.boundary.is_some(),
+            &mut None,
         )
         .ok()?;
         let target = &self.sources.paths[to];
@@ -666,13 +670,13 @@ impl Loader<'_, '_> {
             return Ok(());
         }
         let targets = self.units[index].targets.clone();
-        for (u, &target) in self.units[index].file.uses.clone().iter().zip(&targets) {
+        let uses = self.units[index].file.uses.clone();
+        for (u, &target) in uses.iter().zip(&targets) {
             if !self.declaration_shapes(index, target, u) {
                 self.scope_of(target, unique, scopes, by_local)?;
             }
         }
         let mut names = unique[index].clone();
-        let uses = self.units[index].file.uses.clone();
         for (u, &target) in uses.iter().zip(&targets) {
             // These imports read direct shape declarations, so reciprocal
             // interface/implementation imports need no recursive scope walk.

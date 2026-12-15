@@ -16,6 +16,8 @@ pub struct Registry {
     pub list_seek: bool,
     pub router: bool,
     pub transport: bool,
+    #[cfg(all(target_vendor = "apple", not(exact_core_no_std)))]
+    pub settings: Option<fn(&mut crate::CoreEngine)>,
     /// Opt-in row-pair matcher callback populated only by list registration (`LLP 1251.000`, P9).
     #[cfg(not(target_os = "android"))]
     pub row_pairs: Option<exact_core_engine::RowPairConfig>,
@@ -54,6 +56,19 @@ impl Registry {
         self.account_requests = true;
     }
 
+    /// Apply selected links before the first open. Image companions handle
+    /// row pairing themselves and still need the app's settings.
+    #[cfg(not(target_os = "android"))]
+    pub fn configure<const PAIR: bool>(&self, engine: &mut crate::CoreEngine) {
+        if PAIR {
+            engine.set_row_pairs(self.row_pairs);
+        }
+        #[cfg(all(target_vendor = "apple", not(exact_core_no_std)))]
+        if let Some(install) = self.settings {
+            install(engine);
+        }
+    }
+
     pub fn select_lists(&mut self) {
         self.lists = true;
         self.list_seek = false;
@@ -78,8 +93,8 @@ impl Registry {
         if self.list_seek {
             return Ok(());
         }
-        let plan = exact_plan::Plan::decode_admitted::<{ exact_plan::table_id::BASE_MASK }>(bytes)
-            .map_err(|e| e.to_string())?;
+        const TABLES: u128 = crate::core_product::LINKS.admitted_tables_mask();
+        let plan = exact_plan::Plan::decode_admitted::<TABLES>(bytes).map_err(|e| e.to_string())?;
         if exact_core_plan::list_seek_required(&plan) {
             return Err("missing links: seek; supply these capability links".into());
         }
@@ -208,6 +223,10 @@ macro_rules! exports {
                 let selection = &mut *raw.cast::<FixedRegistry>();
                 if stringify!($name) == "router" {
                     selection.router = true;
+                }
+                #[cfg(all(target_vendor = "apple", not(exact_core_no_std)))]
+                if stringify!($name) == "settings" {
+                    selection.settings = Some(crate::settings::install);
                 }
             }
         }

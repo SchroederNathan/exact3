@@ -340,23 +340,7 @@ fn lower_for_port_tier(
             // Explicit `ComponentTier::Inline` lowering on a file whose closed-interface components
             // were checked unexpanded in the frontend (`LLP 1243.002` Wave 4): expand fully on demand
             // for the inline behavioral oracle.
-            let mut full = contract_syntax::expand_all(checked.file, capture.is_mapped()).0;
-            let full_types = contract_types::check_all_expanded(
-                checked.file,
-                capture.is_mapped(),
-                crate::tags::style,
-                None,
-            )
-            .map(|c| {
-                full = c.expanded;
-                c.types
-            })
-            .unwrap_or_else(|_| checked.types.clone());
-            full_expanded_owned = Checked {
-                file: checked.file,
-                types: full_types,
-                expanded: full,
-            };
+            full_expanded_owned = check_inline(checked, capture)?;
             &full_expanded_owned
         } else {
             checked
@@ -413,23 +397,7 @@ fn lower_for_port_tier(
     let fallback_ex;
     let (checked, full_ex, used_fallback) = if selective.is_none() && !full_ex.unexpanded.is_empty()
     {
-        let mut full = contract_syntax::expand_all(checked.file, capture.is_mapped()).0;
-        let full_types = contract_types::check_all_expanded(
-            checked.file,
-            capture.is_mapped(),
-            crate::tags::style,
-            None,
-        )
-        .map(|c| {
-            full = c.expanded;
-            c.types
-        })
-        .unwrap_or_else(|_| checked.types.clone());
-        fallback_checked = Checked {
-            file: checked.file,
-            types: full_types,
-            expanded: full,
-        };
+        fallback_checked = check_inline(checked, capture)?;
         let mut ex = fallback_checked.expanded.clone();
         if !var_tokens.carried_rows().is_empty() {
             crate::var_tokens::carry_view(&mut ex.root.view, &var_tokens);
@@ -511,6 +479,30 @@ fn lower_for_port_tier(
     // A control with no name (LLP 1172.024 V11) follows lowering's own refusals.
     let unnamed = warnings::refusals_view(&full_ex.root.view);
     finish_lower_result(&cx, result, asset_errors, unnamed)
+}
+
+/// A fallback expansion takes its declarations and types from the same check.
+fn check_inline<'a>(
+    checked: &Checked<'a>,
+    capture: CaptureSites,
+) -> Result<Checked<'a>, Vec<LowerError>> {
+    let shapes = &checked.types.shapes;
+    contract_types::check_all_expanded(
+        checked.file,
+        capture.is_mapped(),
+        shapes.style_attr.unwrap_or(crate::tags::style),
+        shapes.strings.clone(),
+    )
+    .map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|error| LowerError {
+                id: error.id,
+                message: error.message,
+                span: error.span,
+            })
+            .collect()
+    })
 }
 
 fn finish_lower_result(

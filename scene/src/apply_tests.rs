@@ -162,13 +162,22 @@ pub(super) fn populate_all_sides_for_node(
         key,
         (ClipRect { node, x: 0.0, y: 0.0, width: 100.0, height: 40.0 }, String::new()),
     );
+    sides.scroll_extents.insert(key, (ScrollExtent::new(node, 100., 80., 1), String::new()));
     sides
         .headings
         .insert(key, (Heading { node, level: 2, size: 20.0, weight: 600 }, String::new()));
     sides.typography.insert(
         key,
         (
-            TextStyle { node, weight: 400, alignment: 0, own_weight: 1, ..TextStyle::default() },
+            TextStyle {
+                node,
+                weight: 400,
+                alignment: 0,
+                own_weight: 1,
+                #[cfg(exact_typography)]
+                hyphens: exact_schema::Hyphens::Auto as u32,
+                ..TextStyle::default()
+            },
             String::new(),
         ),
     );
@@ -231,6 +240,27 @@ pub(super) fn populate_all_sides_for_node(
     #[cfg(exact_native)]
     {
         sides
+            .native_views
+            .insert(key, (NativeViewData { node, ..Default::default() }, format!("view-{node}")));
+        sides
+            .transforms
+            .insert(key, (Transform { node, tx: 2., ..Default::default() }, String::new()));
+        sides
+            .menu_commands
+            .insert(key, (MenuCommand { node, ..Default::default() }, format!("command-{node}")));
+        sides
+            .field_insets
+            .insert(key, (FieldInsets { node, top: 4., ..Default::default() }, String::new()));
+        sides
+            .webview_sources
+            .insert(key, (WebViewSource { node, ..Default::default() }, format!("page-{node}")));
+        sides
+            .advisory_titles
+            .insert(key, (AdvisoryTitle { node, ..Default::default() }, format!("title-{node}")));
+        sides
+            .keyboard_hints
+            .insert(key, (KeyboardHints { node, ..KeyboardHints::default() }, String::new()));
+        sides
             .fields
             .insert(key, (FieldHints { node, ..FieldHints::default() }, format!("ph-{node}")));
         sides.dialogs.insert(key, (Dialog { node, ..Dialog::default() }, format!("dlg-{node}")));
@@ -244,13 +274,12 @@ pub(super) fn populate_all_sides_for_node(
             key,
             (Effect { node, opacity: 1.0, interactive: 1, disabled_styled: 0 }, String::new()),
         );
-        sides.snapports.insert(
-            key,
-            (SnapPort { node, axes: 1, mandatory: 0, width: 100.0, height: 40.0 }, String::new()),
-        );
+        sides
+            .snapports
+            .insert(key, (SnapPort { node, axes: 1, ..SnapPort::default() }, String::new()));
         sides.snapareas.insert(
             key,
-            (SnapArea { node, owner: outlet, axes: 1, ..SnapArea::default() }, String::new()),
+            (SnapArea { node, owner: outlet, x_align: 1, ..SnapArea::default() }, String::new()),
         );
         sides.hrefs.insert(
             key,
@@ -267,6 +296,9 @@ pub(super) fn populate_all_sides_for_node(
         sides.gestures.insert(key, (Gesture { node, ..Gesture::default() }, String::new()));
         sides.reorders.insert(key, (Reorder { node, ..Reorder::default() }, String::new()));
         sides.videos.insert(key, (VideoMedia { node, ..VideoMedia::default() }, String::new()));
+        sides
+            .native_views
+            .insert(key, (NativeViewData { node, ..NativeViewData::default() }, String::new()));
         sides.materials.insert(key, (Material { node, ..Material::default() }, String::new()));
         sides.tab_bars.insert(key, (TabBar { node, outlet, ..TabBar::default() }, String::new()));
         sides
@@ -277,6 +309,22 @@ pub(super) fn populate_all_sides_for_node(
             (TabBarItem { node, bar: outlet, ..TabBarItem::default() }, String::new()),
         );
         sides.shadows.insert(key, (BoxShadow { node, ..BoxShadow::default() }, String::new()));
+        sides.pointer_targets.insert(key, (PointerTarget::new(node, 1, 0, 0), "pointer".into()));
+        sides.drag_offers.insert(
+            key,
+            (DragOffer::new(node, 4, 4, 4, 4, 4, 0, 1, 1, 1, 2., 6., 2), "Link".into()),
+        );
+        sides.drop_targets.insert(key, (DropTarget::new(node, 4, 1, 1, 1), "link".into()));
+        sides.press_cues.insert(key, (PressCue::new(node, 1), String::new()));
+        sides.text_selections.insert(key, (TextSelection::new(node, 1), String::new()));
+        let mut ramp = GradientRamp { count: 2, ..Default::default() };
+        ramp.stops[0] = GradientStop::new(0., 0xff000000);
+        ramp.stops[1] = GradientStop::new(1., 0xffffffff);
+        sides
+            .gradients
+            .insert(key, (LinearGradient::new(node, 0., 0., 1., 0., ramp, ramp), String::new()));
+        sides.foreground_blurs.insert(key, (ForegroundBlur::new(node, 3.), String::new()));
+        sides.scroll_edges.insert(key, (ScrollEdge::new(node, 1, 0, 0, 0), String::new()));
         sides
             .form_controls
             .insert(key, (FormControl { node, ..FormControl::default() }, String::new()));
@@ -284,6 +332,28 @@ pub(super) fn populate_all_sides_for_node(
             .shortcuts
             .insert(key, (Shortcut { node, ..Shortcut::default() }, format!("Meta+{node}")));
         sides.context_menus.insert(key, (ContextMenu { node, target: outlet }, String::new()));
+        sides.refreshes.insert(key, (Refresh::new(node, 0b10), String::new()));
+        sides.press_feedback.insert(
+            key,
+            (
+                PressFeedback {
+                    node,
+                    opacity: 0.8,
+                    scale: 0.96,
+                    flags: 5,
+                    ..PressFeedback::default()
+                },
+                String::new(),
+            ),
+        );
+        sides.keyframe_anims.insert(
+            key,
+            (
+                KeyframeAnim { node, flags: 0, ..KeyframeAnim::default() },
+                crate::motion::encode_base64_wire(&[], &[]).unwrap(),
+            ),
+        );
+        sides.pointer_targets.insert(key, (PointerTarget::new(node, 1, 0, 1), "pointer".into()));
         sides.viewports.insert(key, (ViewportFit { node, cover: 0 }, String::new()));
         sides.covered.insert(key, (Covered { node, whole: 0 }, String::new()));
     }
@@ -298,6 +368,48 @@ pub(super) fn populate_all_sides_for_node(
     #[cfg(exact_vectors)]
     {
         sides.vectors.insert(key, (VectorPaint { node, ..VectorPaint::default() }, String::new()));
+    }
+}
+
+#[cfg(exact_scene_colours)]
+#[test]
+fn vector_hit_target_updates_and_removals_keep_their_table_identity() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut scene = Snapshot::default();
+    let mut tables =
+        Tables { roots: vec![1], items: vec![node_item(1, 1, 0., 0, vec![])], ..Tables::default() };
+    tables.sides.labels.insert(1, (Label { node: 1, ..Label::default() }, "target".into()));
+    tables.sides.row_templates.insert(1, (RowTemplate { node: 1, template_id: 7 }, String::new()));
+    let hit = VectorHitTarget {
+        node: 1,
+        point_count: 1,
+        x_max: 1.,
+        y_max: 1.,
+        ..VectorHitTarget::default()
+    };
+    for (i, path) in [Some("first"), Some("second"), None].into_iter().enumerate() {
+        match path {
+            Some(path) => {
+                tables.sides.vector_hit_targets.insert(1, (hit, format!("0,0,0,0,{path}")));
+            }
+            None => {
+                tables.sides.vector_hit_targets.remove(&1);
+            }
+        }
+        let revision = producer.walked(tables.clone()).unwrap().unwrap();
+        if i > 0 {
+            assert_ne!(revision.header.tables, 0);
+            assert_eq!(revision.header.tables & (1 << Table::Node as u32), 0);
+        }
+        scene.apply(&revision).unwrap();
+        assert_eq!(scene.tables(), tables);
+        producer
+            .acknowledge(&Acknowledgement {
+                session: 1,
+                generation: 1,
+                revision: revision.header.revision,
+            })
+            .unwrap();
     }
 }
 
@@ -583,4 +695,53 @@ fn clone_reference_counts_incoming_rows_without_installing_an_index() {
     assert_eq!(held.entries()[0].0.visit, 7);
     #[cfg(any(not(target_os = "ios"), exact_native))]
     assert!(held.entry_index.is_none(), "the reference ran navigation maintenance");
+}
+
+#[cfg(exact_native)]
+#[test]
+fn scroll_edge_effect_outside_range_is_refused() {
+    let root = node_item(1, 1, 0., 0, vec![]);
+    let h = Header {
+        schema: SCHEMA,
+        session: 1,
+        generation: 1,
+        revision: 1,
+        whole: 1,
+        ..Header::default()
+    };
+    for (row, field) in [
+        (ScrollEdge::new(1, 4, 0, 0, 0), "effect"),
+        (ScrollEdge::new(1, 0, 64, 0, 0), "soft"),
+        (ScrollEdge::new(1, 0, 0, 64, 0), "hard"),
+        (ScrollEdge::new(1, 0, 0, 0, 64), "hidden"),
+    ] {
+        let mut bad = Sides::default();
+        bad.scroll_edges.insert(1, (row, String::new()));
+        let rev = encode(h, &[1], &[&root], &bad, vec![]).unwrap();
+        let err = Snapshot::default().apply(&rev).unwrap_err();
+        assert!(err.contains(&format!("ScrollEdge.{field} outside")), "unexpected refusal: {err}");
+    }
+}
+
+#[cfg(feature = "native_headers")]
+#[test]
+fn scroll_edge_appends_without_shifting_existing_catalogue_discriminants() {
+    let admission = crate::ADMISSION_HEADERS[0].1;
+    assert!(admission.contains("case `documenttitle` = 40"), "DocumentTitle shifted in admission");
+    assert!(admission.contains("case `colourscope` = 41"), "ColourScope shifted in admission");
+    assert!(admission.contains("case `scrolledge` = 51"), "ScrollEdge missing at 51 in admission");
+    let native_tier2 = crate::TIER2_HEADERS[2].1;
+    assert!(native_tier2.contains("case `glyphlines` = 41"), "GlyphLines shifted in native-tier2");
+    assert!(
+        native_tier2.contains("case `scrolledge` = 50"),
+        "ScrollEdge missing at 50 in native-tier2"
+    );
+    let vectors = crate::VECTORS_HEADERS[3].1;
+    assert!(vectors.contains("case `vectorpaint` = 42\n"));
+    assert!(vectors.contains("case `scrolledge` = 52\n"));
+    assert!(vectors.contains("case `keyframeanim` = 55\n"));
+    let vectors_tier2 = crate::TIER2_VECTORS_HEADERS[3].1;
+    assert!(vectors_tier2.contains("case `glyphlines` = 44\n"));
+    assert!(vectors_tier2.contains("case `scrolledge` = 53\n"));
+    assert!(vectors_tier2.contains("case `keyframeanim` = 56\n"));
 }

@@ -20,6 +20,7 @@ pub fn number_into(out: &mut String, n: f32) {
 pub fn dimension_into(out: &mut String, dimension: &Dimension) {
     match dimension {
         Dimension::Auto => out.push_str("auto"),
+        Dimension::Intrinsic(size) => out.push_str(size.name()),
         Dimension::Points(p) => {
             number_into(out, *p);
             out.push_str("px");
@@ -61,6 +62,7 @@ pub fn dimension_into(out: &mut String, dimension: &Dimension) {
 /// Returns `false` when `unit` is not emitted in the caller's mode.
 pub fn relative_into(out: &mut String, unit: Unit, value: f32, hairline: Option<&str>) -> bool {
     match unit {
+        Unit::FontMath(expr) => expr.css(out),
         Unit::Rem => {
             number_into(out, value);
             out.push_str("rem");

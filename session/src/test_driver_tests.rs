@@ -63,6 +63,131 @@ fn verification_replay_opens_the_origin_notes_collection() {
 }
 
 #[test]
+fn standalone_tests_mount_static_native_styles() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("Badge.contract"),
+        br##"component Badge:
+  view:
+    column rotate="45deg" background-image="linear-gradient(#112233, #445566)":
+      text "Pending" testId="label"
+
+test "read the badge":
+  expect text "label" == "Pending"
+"##,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "Badge.contract");
+    assert_eq!(outcome.text, "1 tests, 0 failed", "{:?}", outcome.findings);
+}
+
+#[test]
+fn collection_tests_mount_selectable_text() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.json"),
+        r#"{"app":{"id":"dev.exact.notes","name":"Notes"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"type Note = { id: string, title: string }
+collection notes: Note key id origin:
+  order (id)
+component Notes:
+  view:
+    column:
+      text "Notes" user-select="text" testId="heading"
+      list virtualized=true height=200 estimated-item-height=40:
+        for n in notes:
+          text n.title
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "read the heading":
+  expect text "heading" == "Notes"
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(outcome.text, "1 tests, 0 failed", "{:?}", outcome.findings);
+}
+
+#[test]
+fn shared_fetch_responses_reach_each_fresh_session() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"), APP).unwrap();
+    let source = r#"answer fetch "https://fixture.example/" with 500
+answer fetch "https://fixture.example/item" method POST with 404
+answer fetch "https://fixture.example/item" method GET with 200 {"title":"Saved meal"}
+test "shared":
+  clock data
+  expect request GET "https://fixture.example/item"
+  expect no requests
+  expect text "status" == "Saved meal"
+test "override":
+  answer fetch "https://fixture.example/item" method GET with 200 {"title":"Breakfast"}
+  expect text "status" == "Breakfast"
+test "fresh":
+  expect text "status" == "Saved meal"
+"#;
+    let mode = CompileMode::Development;
+    let tests = parse(&dir.0, source, mode).unwrap();
+    assert_eq!(tests.len(), 3);
+    for test in tests {
+        run(&dir.0, crate::built_carrier(), &test, mode, |_, result| {
+            assert!(
+                result.failures.is_empty() && result.assertions.is_empty(),
+                "{result:?}"
+            );
+            assert!(matches!(
+                result.hits.as_slice(),
+                [Hit {
+                    reply: Reply::Response { status: 200, .. },
+                    ..
+                }]
+            ));
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn data_wait_does_not_advance_the_virtual_clock() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state phase = "ready"
+  action finish:
+    phase = "done"
+  task later mount:
+    after(100, finish)
+  view:
+    text phase testId="phase"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "wait without firing the timer":
+  clock data
+  clock +99
+  expect text "phase" == "ready"
+  clock +1
+  expect text "phase" == "done"
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert!(outcome.findings.is_empty(), "{:?}", outcome.findings);
+    assert_eq!(outcome.text, "1 tests, 0 failed");
+}
+
+#[test]
 fn a_typed_reply_survives_a_real_session_journal_replay() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(dir.0.join("app.contract"), APP).unwrap();
@@ -184,7 +309,7 @@ fn a_foreign_capability_leaves_the_session_and_the_armed_failure_unchanged() {
             let faults = Faults::default();
             let mut table = faults.lock();
             assert!(table.arm(&Failure::Fetch(FailureKind::Timeout).step(work.url.clone())));
-            assert!(table.deliver(&work.url, false, |reply| {
+            assert!(table.deliver(&work.url, Some(&work.method), |reply| {
                 let mut foreign = work.capability.clone();
                 foreign.session += 1;
                 let verdict = call(
@@ -774,4 +899,74 @@ test "missing request body explains JSON body":
         "expected request body hint: {:?}",
         outcome.findings
     );
+}
+
+#[test]
+fn layout_assertions_read_the_published_scene_after_a_resize() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state bounds = ""
+  action read:
+    let card = frame("card")
+    bounds = `${card.x},${card.y} ${card.width}x${card.height} in ${measure("page").width}`
+  view:
+    column id="page" testId="root":
+      column margin-left=12 padding-top=4 testId="outer":
+        column id="card" width=80 height=32 testId="meal":
+          text "Meal" testId="title"
+      button "Read" testId="read" press=read
+      text bounds testId="bounds"
+"#,
+    )
+    .unwrap();
+    let script = r#"size 320x480
+test "nested boxes and resize":
+  tap "read"
+  expect text "bounds" == "12,4 80x32 in 320"
+  expect layout "root" width == 320
+  expect layout "meal" width == 80
+  expect layout "meal" x == 12
+  expect layout "meal" centerY == layout "meal" y + 16
+  expect layout "meal" left == layout "outer" left
+  expect layout "meal" top == layout "outer" top + 4
+  expect layout "meal" centerX == layout "outer" left + 40
+  expect layout "meal" height >= 32.25 within 0.25
+  expect layout "meal" height == 32.2 within 0.2
+  resize 500x600
+  tap "read"
+  expect text "bounds" == "12,4 80x32 in 500"
+  expect layout "root" right == 500
+  expect layout "meal" bottom <= layout "outer" top + 36
+test "wrong width":
+  expect layout "meal" width == 81
+test "missing node":
+  expect layout "missing" width == 0
+test "a small positive offset still matters":
+  expect layout "meal" right == layout "meal" right + 0.0000000000000001
+test "a container supplies no text baseline":
+  expect layout "outer" baseline == 0
+"#;
+    let mode = CompileMode::Development;
+    let tests = parse(&dir.0, script, mode).unwrap();
+    for (test, expected) in tests.iter().zip([
+        None,
+        Some("80"),
+        Some("missing"),
+        Some("measured 0"),
+        Some("baseline"),
+    ]) {
+        run(&dir.0, crate::built_carrier(), test, mode, |_, result| {
+            assert!(result.failures.is_empty(), "{result:?}");
+            if let Some(expected) = expected {
+                assert_eq!(result.assertions.len(), 1, "{result:?}");
+                assert!(result.assertions[0].contains(expected), "{result:?}");
+            } else {
+                assert!(result.assertions.is_empty(), "{result:?}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
 }

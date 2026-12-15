@@ -35,6 +35,34 @@ fn notes_four_rows_engine() {
     assert_eq!(result, Ok(16));
 }
 
+#[test]
+fn inspect_uses_the_selected_design_for_a_token_location() {
+    let scratch = Scratch::new("inspect-design");
+    let app = scratch.0.join("app");
+    support::copy_app(&app);
+    notes(&app);
+    let path = app.join("app.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["forma"] = "selected.forma".into();
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    let default = std::fs::read_to_string(app.join("app.forma")).unwrap();
+    std::fs::write(app.join("selected.forma"), format!("\n\n{default}")).unwrap();
+    assert_eq!(
+        exact(&app, &["open", "/nowhere"]).unwrap()["verdict"],
+        "pass"
+    );
+    let result = exact(&app, &["inspect", "not-found-title"]).unwrap();
+    assert_eq!(exact(&app, &["close"]).unwrap()["verdict"], "pass");
+    let style = &result["result"]["styles"][0];
+    assert_eq!(style["origin"]["name"], "note.ink", "{result}");
+    assert_eq!(
+        style["origin"]["place"]["file"], "selected.forma",
+        "{result}"
+    );
+    assert_eq!(style["origin"]["place"]["line"], 6, "{result}");
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Seed {
     Enclosing,
@@ -732,4 +760,71 @@ fn inspect_reports_a_linked_badges_literal_style_and_caller() {
         "{inspect}"
     );
     assert_eq!(style["origin"]["place"]["line"], 6, "{inspect}");
+}
+
+#[test]
+fn inspect_distinguishes_inline_calls_in_each_shared_instance() {
+    let scratch = Scratch::new("inspect-inline");
+    let app = &scratch.0;
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.exact.calls","name":"Calls"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  view:
+    column:
+      Card(title="one")
+      Card(title="two")
+
+component Card:
+  props:
+    title: string
+  view:
+    column:
+      Head(label=title)
+      Head(label=`second-${title}`)
+
+component Head:
+  props:
+    label: string
+  view:
+    text label testId=label role="heading" aria-level=2
+"#,
+    )
+    .unwrap();
+    assert_eq!(exact(app, &["open", "/"]).unwrap()["verdict"], "pass");
+    let ids = ["one", "second-one", "two", "second-two"];
+    let inspected = ids.map(|id| exact(app, &["inspect", id]));
+    let sites = ids.map(|id| exact(app, &["provenance", id]));
+    let declaration = exact(app, &["provenance", "app.contract:19:6"]);
+    assert_eq!(exact(app, &["close"]).unwrap()["verdict"], "pass");
+    let declaration = declaration.unwrap();
+    let expanded = declaration["result"]["nodes"].as_array().unwrap();
+    assert_eq!(expanded.len(), 2);
+    for (reply, expected) in sites.into_iter().zip(expanded.iter().cycle()) {
+        let reply = reply.unwrap();
+        assert_eq!(
+            reply["result"]["nodes"],
+            serde_json::json!([expected]),
+            "{reply}"
+        );
+    }
+    for (reply, (inner, outer)) in inspected
+        .into_iter()
+        .zip([(12, 4), (13, 4), (12, 5), (13, 5)])
+    {
+        let reply = reply.unwrap();
+        let node = &reply["result"];
+        assert_eq!(node["place"]["line"], 19, "{reply}");
+        assert_eq!(node["component"], "Head", "{reply}");
+        assert_eq!(node["chain"].as_array().unwrap().len(), 1);
+        let call = &node["chain"][0];
+        assert_eq!(call["component"], "Card");
+        assert_eq!(call["file"], "app.contract");
+        assert_eq!(call["line"], inner);
+        assert_eq!(node["instance"]["line"], outer);
+    }
 }

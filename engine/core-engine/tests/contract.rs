@@ -42,26 +42,8 @@ fn host(viewport: Viewport) -> exact_core_engine::HostInputs {
     }
 }
 
-#[test]
-fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
-    let hello = include_str!("../../../apps/hello/app.contract");
-    let plan = Plan::decode(&contract::compile(hello).unwrap().encode()).unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    assert_eq!(engine.open("/").unwrap(), "/");
-    let revision = engine.take_revision().unwrap().unwrap();
-    let header = revision.header;
-    let receipt = Acknowledgement::new(header.session, header.revision, header.generation);
-    assert!(engine.take_revision().unwrap().is_none());
-    assert_eq!(engine.refuse(receipt), Verdict::Accepted);
-    let whole = engine.take_revision().unwrap().unwrap();
-    assert!(whole.header.revision > header.revision);
-    assert_eq!(whole.header.whole, 1);
-    assert_eq!(engine.acknowledge(receipt), Verdict::OutOfOrder);
-    let mut scene = Snapshot::default();
-    scene.apply(&whole).unwrap();
-    let node = scene.tables().roots[0];
-    assert_eq!(scene.row::<Text>(node).unwrap().1, "Hello world");
-}
+#[path = "contract/text.rs"]
+mod text;
 
 /// Twelve characters of 3 million points, a size inside the range of a font size: one
 /// line where the offer holds them, and twelve lines, 36 million points and past the
@@ -104,34 +86,96 @@ fn plain_text_with_selection_and_outline_disabled_keeps_its_scene() {
     }
 }
 
+#[cfg(exact_native)]
+#[test]
+fn content_sized_textarea_publishes_the_editors_height_in_the_edit_revision() {
+    let source = r#"component App:
+  state draft = "A\nB"
+  action edit(v: string):
+    draft = v
+  view:
+    column align-items="flex-start":
+      textarea aria-label="Composer" width="100%" font-size=16 min-height=20 max-height=58 field-sizing="content" value=draft input=edit placeholder="One\nTwo\nThree"
+      text "After" font-size=16
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut inputs = host(sample(80.));
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (height, edit) in [
+        (32., Some("x")),
+        (20., Some("x\n")),
+        (32., Some("")),
+        (48., Some("one\ntwo\nthree\nfour")),
+        (58., Some("abcdefghijklmnop")),
+        (32., None),
+    ] {
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
+        let field = kids[0];
+        assert_eq!(scene.item(field).unwrap().node.height, height);
+        assert_eq!(scene.item(kids[1]).unwrap().node.y, height);
+        if let Some(text) = edit {
+            assert_eq!(
+                engine.post(Event::Text {
+                    node: field,
+                    text: text.into()
+                }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+    }
+    assert_eq!(engine.resize(sample(f32::NAN)), Verdict::AppRefused);
+    assert_eq!(engine.resize(sample(40.)), Verdict::Accepted);
+    let ack = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
+    assert_eq!(scene.item(kids[0]).unwrap().node.height, 58.);
+    assert_eq!(scene.item(kids[1]).unwrap().node.y, 58.);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn content_sizing_refuses_fields_without_a_controlled_multiline_edit() {
+    for declaration in [
+        r#"textarea aria-label="Draft" field-sizing="content" value=draft change=edit"#,
+        r#"textarea aria-label="Draft" field-sizing="content" input=edit"#,
+        r#"textarea aria-label="Draft" field-sizing=mode value=draft input=edit"#,
+        r#"input aria-label="Draft" field-sizing="content" value=draft input=edit"#,
+    ] {
+        let source = format!(
+            r#"component App:
+  state draft = ""
+  state mode = "content"
+  action edit(v: string):
+    draft = v
+  view:
+    {declaration}
+"#
+        );
+        let mut inputs = host(VIEWPORT);
+        inputs.column = exact_core_plan::StyleColumn::Ios;
+        let plan = contract::compile(&source).unwrap();
+        let error = exact_core_engine::CoreEngine::new(plan, 1, inputs)
+            .err()
+            .expect(declaration);
+        assert!(
+            error.contains("value.style.field_sizing"),
+            "{declaration}: {error}"
+        );
+    }
+}
+
 fn receipt(h: exact_scene::Header) -> Acknowledgement {
     Acknowledgement::new(h.session, h.revision, h.generation)
 }
 
-#[test]
-fn optional_display_reflows_the_panel_on_show_and_hide() {
-    let plan = contract::compile(include_str!(
-        "../../core-plan/tests/fixtures/optional-display.contract"
-    ))
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let mut check = |engine: &mut exact_core_engine::CoreEngine, y, label: &str| {
-        let ack = received(engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        let root = scene.item(scene.tables().roots[0]).unwrap();
-        assert_eq!(scene.item(root.children[1]).unwrap().node.y, y);
-        assert_eq!(scene.row::<Text>(root.children[3]).unwrap().1, label);
-        [root.children[1], root.children[2]]
-    };
-    let buttons = check(&mut engine, 0., "hidden");
-    for (node, y, label) in [(buttons[0], 24., "shown"), (buttons[1], 0., "hidden")] {
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        assert_eq!(check(&mut engine, y, label), buttons);
-    }
-}
+#[path = "contract/conditional_layout.rs"]
+mod conditional_layout;
 
 #[test]
 fn host_acknowledges_the_taken_image_and_gets_the_suffix_afterward() {
@@ -206,46 +250,66 @@ fn host_refusal_after_a_later_turn_keeps_the_latest_committed_reader() {
 
 #[test]
 fn display_prefix_suffix_distinguishes_both_ends_of_the_same_string() {
-    check_display_swap(include_str!(
-        "../../core-plan/tests/fixtures/display-prefix-suffix.contract"
-    ));
+    check_display_swap(
+        include_str!("../../core-plan/tests/fixtures/display-prefix-suffix.contract"),
+        &[24., 0.],
+        &[0., 36.],
+    );
 }
 
 #[test]
 fn display_includes_distinguishes_substrings_from_list_members() {
     check_display_swap(
-        r#"component App:
-  state filter = "friends"
-  state tags = ["friend", "work"]
-  action toggle:
-    filter = (filter == "friends" ? "work" : "friends")
-  view:
-    column:
-      view height=24 display=(filter.includes("friend") ? "flex" : "none")
-      view height=36 display=(tags.includes(filter) ? "flex" : "none")
-      button "Toggle" press=toggle
-"#,
+        include_str!("../../core-plan/tests/fixtures/display-includes.contract"),
+        &[24., 0.],
+        &[0., 36.],
     );
 }
 
-fn check_display_swap(source: &str) {
+#[test]
+fn display_index_of_uses_the_first_utf16_offset_or_list_position() {
+    check_display_swap(
+        include_str!("../../core-plan/tests/fixtures/display-index-of.contract"),
+        &[24., 0.],
+        &[0., 36.],
+    );
+}
+
+fn check_display_swap(source: &str, initial: &[f32], alternate: &[f32]) {
     let plan = contract::compile(source).unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    check_display_plan([&plan, &plan], initial, alternate);
+}
+
+fn check_display_plan(designs: [&Plan; 2], initial: &[f32], alternate: &[f32]) {
+    let mut engine = exact_core_engine::CoreEngine::new(designs[0], 1, host(VIEWPORT)).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
-    let mut check = |engine: &mut exact_core_engine::CoreEngine, y| {
+    let mut check = |engine: &mut exact_core_engine::CoreEngine, heights: &[f32]| {
         let ack = received(engine, &mut scene);
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
         let root = scene.item(scene.tables().roots[0]).unwrap();
-        let button = root.children[2];
-        assert_eq!(scene.item(button).unwrap().node.y, y);
-        button
+        let (&button, panels) = root.children.split_last().unwrap();
+        assert_eq!(panels.len(), heights.len());
+        for (&panel, &height) in panels.iter().zip(heights) {
+            assert_eq!(scene.item(panel).unwrap().node.height, height);
+        }
+        assert_eq!(
+            scene.item(button).unwrap().node.y,
+            heights.iter().sum::<f32>()
+        );
+        root.children.clone()
     };
-    let node = check(&mut engine, 24.);
-    for y in [36., 24.] {
+    let children = check(&mut engine, initial);
+    let node = *children.last().unwrap();
+    for (heights, _design) in [(alternate, designs[1]), (initial, designs[0])] {
         assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
-        assert_eq!(check(&mut engine, y), node);
+        assert_eq!(check(&mut engine, heights), children);
+        #[cfg(feature = "development")]
+        {
+            engine.replace_design_plan(&_design.encode()).unwrap();
+            assert_eq!(check(&mut engine, heights), children);
+        }
     }
 }
 
@@ -324,43 +388,8 @@ fn host_bounded_input_drains_in_order_without_effects() {
     assert!(engine.take_cancelled().is_empty());
 }
 
-#[test]
-fn display_empty_guards_reflow_search_and_results_independently() {
-    let plan = contract::compile(
-        r#"component App:
-  state query = "   "
-  state items = ["one"]
-  action edit:
-    query = (query == "   " ? "train" : "   ")
-  action refill:
-    items = (items.isEmpty() ? ["one"] : [])
-  view:
-    column:
-      view height=24 display=(query.trim().isEmpty() ? "flex" : "none")
-      view height=40 display=(items.isEmpty() ? "flex" : "none")
-      button "Edit" press=edit
-      button "Refill" press=refill
-"#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let mut check = |engine: &mut exact_core_engine::CoreEngine, y| {
-        let ack = received(engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        let root = scene.item(scene.tables().roots[0]).unwrap();
-        let edit = root.children[2];
-        assert_eq!(scene.item(edit).unwrap().node.y, y);
-        (edit, root.children[3])
-    };
-    let (edit, refill) = check(&mut engine, 24.);
-    for (node, y) in [(edit, 0.), (refill, 40.), (edit, 64.), (refill, 24.)] {
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        assert_eq!(check(&mut engine, y), (edit, refill));
-    }
-}
+#[path = "contract/display_guards.rs"]
+mod display_guards;
 
 #[test]
 fn host_resize_aborts_layout_overflow_and_retries_from_the_committed_viewport() {
@@ -426,89 +455,31 @@ fn host_selected_session_uses_its_generated_bodies_and_rejects_a_foreign_plan() 
     assert!(refusal.contains("evaluator.body-unlinked"), "{refusal}");
 }
 
-#[test]
-fn zero_row_insets_preserve_geometry_across_resize_and_append() {
-    use exact_engine_api::{Cause, ScrollMotion};
-    let plan = contract::compile(
-        r#"component App:
-  state count = 3
-  state padded = false
-  action add:
-    count = 4
-  action toggle:
-    padded = !padded
-  view:
-    column:
-      list listStyle="none" width="100%" height=40 overflow-y="auto":
-        for i in range(count) key=i:
-          view padding-top=(padded ? "4px" : "0%") padding-bottom="0%" margin-top="0%" margin-bottom="0%":
-            view height=24
-      button "Add" press=add
-      button "Toggle" press=toggle
-"#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(sample(101.))).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let mut check = |engine: &mut exact_core_engine::CoreEngine, width, count, height, maximum| {
-        let ack = received(engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        let root = scene.item(scene.tables().roots[0]).unwrap();
-        let list = scene.item(root.children[0]).unwrap();
-        assert_eq!(list.node.width, width);
-        assert_eq!(list.children.len(), count);
-        for (i, &id) in list.children.iter().enumerate() {
-            let row = &scene.item(id).unwrap().node;
-            assert_eq!((row.y, row.height), (i as f32 * height, height));
-        }
-        let end = Event::Scroll {
-            node: list.node.node,
-            motion: ScrollMotion::End,
-            position: None,
-        };
-        assert_eq!(engine.post(end), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        let Cause::Event(Event::Scroll {
-            position: Some(pos),
-            ..
-        }) = engine.turns(0).last().unwrap().cause
-        else {
-            panic!("missing scroll position");
-        };
-        assert_eq!((pos.offset, pos.maximum), (maximum, maximum));
-        (root.children[1], root.children[2])
+#[path = "contract/eager_lists.rs"]
+mod eager_lists;
+
+fn find(engine: &mut exact_core_engine::CoreEngine, id: &str) -> Option<u32> {
+    use exact_engine_api::{Answered, Question};
+    let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap() else {
+        panic!("expected a node lookup");
     };
-    check(&mut engine, 101., 3, 24., 32.);
-    assert_eq!(engine.resize(sample(217.)), Verdict::Accepted);
-    let (add, toggle) = check(&mut engine, 217., 3, 24., 32.);
-    for (node, height, maximum) in [(add, 24., 56.), (toggle, 28., 72.), (toggle, 24., 56.)] {
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        check(&mut engine, 217., 4, height, maximum);
-    }
+    node
 }
 
 #[test]
 fn window_padding_keeps_only_the_rows_around_each_scroll_position() {
     use exact_core_engine::CoreEngine;
-    use exact_engine_api::{Answered, Cause, Question, ScrollMotion};
-
-    fn find(engine: &mut CoreEngine, id: &str) -> Option<u32> {
-        let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
-        else {
-            panic!("expected a node lookup");
-        };
-        node
-    }
+    use exact_engine_api::{Cause, ScrollMotion};
 
     let source = include_str!("../../core-plan/tests/fixtures/window-padding.contract");
-    let plan = contract::compile(source).unwrap();
-    for origin in [true, false] {
+    let rows = include_str!("../../core-plan/tests/fixtures/window-row-padding.contract");
+    let plans =
+        [source, &rows.replace(r#""0%""#, r#""0px""#), rows].map(|s| contract::compile(s).unwrap());
+    for (plan, origin) in plans.iter().flat_map(|p| [(p, true), (p, false)]) {
         let mut engine = if origin {
-            CoreEngine::new_origin(&plan, 1, host(VIEWPORT), false)
+            CoreEngine::new_origin(plan, 1, host(VIEWPORT), false)
         } else {
-            CoreEngine::new(&plan, 1, host(VIEWPORT))
+            CoreEngine::new(plan, 1, host(VIEWPORT))
         }
         .unwrap();
         engine.open("/").unwrap();
@@ -561,71 +532,8 @@ fn window_padding_keeps_only_the_rows_around_each_scroll_position() {
     assert!(find(&mut eager, "row-79").is_some());
 }
 
-#[test]
-fn zero_list_radius_tracks_paint_without_changing_scroll_extent() {
-    use exact_engine_api::{Cause, ScrollMotion};
-    for background in ["", r#"background-color="light-dark(#eef2f6, #224466)""#] {
-        let source = format!(
-            r#"component App:
-  state rounded = false
-  action toggle:
-    rounded = !rounded
-  view:
-    column:
-      list listStyle="none" height=48 overflow-y="auto" {background} border-radius=(rounded ? "8px" : "0%"):
-        for i in range(4) key=i:
-          view height=24
-      button "Toggle" press=toggle
-"#
-        );
-        let plan = contract::compile(&source).unwrap();
-        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-        engine.open("/").unwrap();
-        let mut scene = Snapshot::default();
-        let mut check = |engine: &mut exact_core_engine::CoreEngine, width, radius| {
-            let ack = received(engine, &mut scene);
-            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-            let root = scene.item(scene.tables().roots[0]).unwrap();
-            let list = root.children[0];
-            let frame = &scene.item(list).unwrap().node;
-            assert_eq!((frame.width, frame.height), (width, 48.));
-            let corners = scene.row::<exact_scene::Paint>(list).map(|(paint, _)| {
-                [
-                    (paint.top_left_x, paint.top_left_y),
-                    (paint.top_right_x, paint.top_right_y),
-                    (paint.bottom_right_x, paint.bottom_right_y),
-                    (paint.bottom_left_x, paint.bottom_left_y),
-                ]
-            });
-            let drawn = !background.is_empty() || radius != 0.;
-            assert_eq!(corners, drawn.then_some([(radius, radius); 4]));
-            let end = Event::Scroll {
-                node: list,
-                motion: ScrollMotion::End,
-                position: None,
-            };
-            assert_eq!(engine.post(end), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-            let Cause::Event(Event::Scroll {
-                position: Some(pos),
-                ..
-            }) = engine.turns(0).last().unwrap().cause
-            else {
-                panic!("missing scroll position");
-            };
-            assert_eq!((pos.offset, pos.maximum), (48., 48.));
-            root.children[1]
-        };
-        check(&mut engine, VIEWPORT.width, 0.);
-        assert_eq!(engine.resize(sample(237.)), Verdict::Accepted);
-        let node = check(&mut engine, 237., 0.);
-        for radius in [8., 0.] {
-            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-            check(&mut engine, 237., radius);
-        }
-    }
-}
+#[path = "contract/eager_keyed.rs"]
+mod eager_keyed;
 
 #[test]
 fn a_receipt_another_construction_issued_is_refused() {
@@ -646,90 +554,11 @@ fn a_receipt_another_construction_issued_is_refused() {
     assert_eq!(first.acknowledge(from_first), Verdict::Accepted);
 }
 
-#[test]
-fn zero_list_padding_preserves_row_width_and_scroll_extent_in_a_flex_row() {
-    use exact_engine_api::{Cause, ScrollMotion};
-    let plan = contract::compile(
-        r#"component App:
-  state padded = false
-  action toggle:
-    padded = !padded
-  view:
-    row:
-      list listStyle="none" width=120 height=48 box-sizing="border-box" padding-left=(padded ? "4px" : "0%") padding-right=(padded ? "8px" : "0%") overflow-y="auto":
-        for i in range(4) key=i:
-          view height=24
-      button "Toggle" press=toggle
-"#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let mut check = |engine: &mut exact_core_engine::CoreEngine, x, width| {
-        let ack = received(engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        let root = scene.item(scene.tables().roots[0]).unwrap();
-        let list = scene.item(root.children[0]).unwrap();
-        let toggle = scene.item(root.children[1]).unwrap();
-        assert_eq!((list.node.width, toggle.node.x), (120., 120.));
-        assert_eq!(list.children.len(), 4);
-        for &id in list.children.iter() {
-            let row = &scene.item(id).unwrap().node;
-            assert_eq!((row.x, row.width), (x, width));
-        }
-        let end = Event::Scroll {
-            node: list.node.node,
-            motion: ScrollMotion::End,
-            position: None,
-        };
-        assert_eq!(engine.post(end), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        let Cause::Event(Event::Scroll {
-            position: Some(pos),
-            ..
-        }) = engine.turns(0).last().unwrap().cause
-        else {
-            panic!("missing scroll position");
-        };
-        assert_eq!((pos.offset, pos.maximum), (48., 48.));
-        toggle.node.node
-    };
-    check(&mut engine, 0., 120.);
-    assert_eq!(engine.resize(sample(237.)), Verdict::Accepted);
-    let node = check(&mut engine, 0., 120.);
-    for (x, width) in [(4., 108.), (0., 120.)] {
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        check(&mut engine, x, width);
-    }
-}
+#[path = "contract/scroll_overflow.rs"]
+mod scroll_overflow;
 
-#[test]
-fn display_slot_toggle_reflows_the_sibling_on_each_press() {
-    let plan = contract::compile(include_str!(
-        "../../core-plan/tests/fixtures/display-toggle.contract"
-    ))
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let mut check = |engine: &mut exact_core_engine::CoreEngine, y, label: &str| {
-        let ack = received(engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        let root = scene.item(scene.tables().roots[0]).unwrap();
-        let button = root.children[1];
-        assert_eq!(scene.item(button).unwrap().node.y, y);
-        assert_eq!(scene.row::<Text>(root.children[2]).unwrap().1, label);
-        button
-    };
-    let node = check(&mut engine, 24., "flex");
-    for (y, label) in [(0., "none"), (24., "flex")] {
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        assert_eq!(check(&mut engine, y, label), node);
-    }
-}
+#[path = "contract/bound_display.rs"]
+mod bound_display;
 
 #[test]
 fn a_refused_resize_runs_the_input_queued_before_it() {
@@ -896,6 +725,7 @@ fn root_font_command_resizes_inherited_text_and_relative_lengths_in_one_revision
       text "abcdefghijkl"
       column font-size=10:
         text "Fixed" width="2rem"
+        text "Computed" width="calc(2rem + 3px)"
       button "Larger" testId="larger" press=larger
       button "Overflow" testId="overflow" press=overflow
 "#,
@@ -909,6 +739,8 @@ fn root_font_command_resizes_inherited_text_and_relative_lengths_in_one_revision
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
         assert_eq!(font(scene, "abcdefghijkl"), body);
         assert_eq!(font(scene, "Fixed"), 10.);
+        let computed = text_row(scene, "Computed");
+        assert!((computed.width - 2. * body - 3.).abs() < 1. / 64.);
         let row = text_row(scene, "Fixed");
         assert!(
             (row.width - 2. * body).abs() < 1. / 64.,
@@ -1008,15 +840,7 @@ fn a_named_style_follows_the_body_wherever_it_is_mounted() {
 #[test]
 fn window_start_matches_the_omitted_origin_on_open_and_scroll() {
     use exact_core_engine::CoreEngine;
-    use exact_engine_api::{Answered, Cause, Question, ScrollMotion};
-
-    fn find(engine: &mut CoreEngine, id: &str) -> Option<u32> {
-        let Answered::Node(node) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
-        else {
-            panic!("expected a node lookup");
-        };
-        node
-    }
+    use exact_engine_api::{Cause, ScrollMotion};
 
     let explicit = include_str!("../../core-plan/tests/fixtures/window-start.contract");
     let default = explicit.replace(r#"scroll-start="start""#, "");
@@ -1384,6 +1208,83 @@ fn numeric_grid_lines_move_a_tile_across_both_axes() {
 }
 
 #[test]
+fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
+    let plan = contract::compile(
+        r#"component App:
+  state short = false
+  action shorten:
+    short = true
+  view:
+    column:
+      select align-self="flex-start" value="c" aria-label="Mood":
+        option "Calm" value="c"
+        option "Bright" value="b"
+        option (short ? "Fun" : "Playful") value="p"
+      select align-self="flex-start" width=60 aria-label="Fixed":
+        option "Playful" value="p"
+      button press=shorten:
+        text "Shorten"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.set_native_button_sizing(true);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let root = scene.item(scene.tables().roots[0]).unwrap();
+    let (select, fixed, node) = (root.children[0], root.children[1], root.children[2]);
+    assert_eq!(scene.item(fixed).unwrap().node.width, 60.);
+    let face = scene.item(select).unwrap().node;
+    // The Android host also opts into native button sizing, but paints its own select.
+    if !cfg!(exact_select_control) {
+        assert_eq!((face.width, face.height), (46., 36.));
+        return;
+    }
+    // The host measures 8 pt per character. The menu adds 40 pt for its insets and indicator.
+    assert_eq!((face.width, face.height), (7. * 8. + 40., 36.));
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    received(&mut engine, &mut scene);
+    assert_eq!(scene.item(select).unwrap().node.width, 6. * 8. + 40.);
+}
+
+#[cfg(exact_select_control)]
+#[test]
+fn popup_titles_use_option_labels_then_values_and_unmatched_current_values() {
+    let plan = contract::compile(
+        r#"component App:
+  state changed = false
+  state title = ""
+  action change:
+    changed = true
+  view:
+    column:
+      select align-self="flex-start" value=(changed ? "Unmatched" : "long-identifier") aria-label="Mood":
+        option "Calm" value="long-identifier"
+        option title value="Bright"
+      button press=change:
+        text "Change"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.set_native_button_sizing(true);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let root = scene.item(scene.tables().roots[0]).unwrap();
+    let (select, node) = (root.children[0], root.children[1]);
+    assert_eq!(scene.item(select).unwrap().node.width, 6. * 8. + 40.);
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    received(&mut engine, &mut scene);
+    assert_eq!(scene.item(select).unwrap().node.width, 9. * 8. + 40.);
+}
+
+#[test]
 fn native_button_sizing_follows_the_label_from_open() {
     let plan = contract::compile(
         r#"component App:
@@ -1419,81 +1320,107 @@ fn native_button_sizing_follows_the_label_from_open() {
     }
 }
 
-#[test]
-fn viewport_zero_minima_distinguish_a_theme_entry_from_a_literal() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("app.forma"),
-        "forma viewport\n\ntheme\n  box.zero: length = 0px\n",
-    )
-    .unwrap();
-    let source = r#"component App:
-  view:
-    view width="100%" height="100%" min-width="box.zero":
-      view position="absolute" right=0 bottom=0 width=20 height=20
-"#;
-    let build = |src: &str| {
-        let plan = contract::compile_path_source(&dir.path().join("app.contract"), src).unwrap();
-        exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT))
-    };
-    build(&source.replace("box.zero", "0px")).unwrap();
-    let refusal = build(source).err().unwrap();
-    assert!(
-        refusal.contains("layout.positioned-viewport-geometry"),
-        "{refusal}"
-    );
-}
-
-#[test]
-fn viewport_zero_minima_refuse_a_margin_that_can_move_the_root() {
-    let source = r#"component App:
-  view:
-    view width="100%" height="100%" min-width=0 min-height=0:
-      view height=10 margin-top=8
-      view position="absolute" right=0 bottom=0 width=20 height=20
-"#;
-    let plan = contract::compile(source).unwrap();
-    let refusal = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT))
-        .err()
-        .unwrap();
-    assert!(
-        refusal.contains("layout.positioned-viewport-geometry"),
-        "{refusal}"
-    );
-}
-
-#[test]
-fn viewport_zero_minima_keep_an_absolute_child_at_the_resized_corner() {
-    let source = r#"component App:
-  view:
-    view width="100%" height="100%" min-width=0 min-height=0:
-      view position="absolute" right=0 bottom=0 width=20 height=20
-      text "Box"
-"#;
-    let plan = contract::compile(source).unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let resized = Viewport {
-        width: 481.5,
-        height: 240.25,
-        ..VIEWPORT
-    };
-    for (step, size) in [VIEWPORT, resized, VIEWPORT].into_iter().enumerate() {
-        if step != 0 {
-            assert_eq!(engine.resize(size), Verdict::Accepted);
-        }
-        let (width, height) = (size.width, size.height);
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        let root = scene.item(scene.tables().roots[0]).unwrap();
-        assert_eq!((root.node.x, root.node.y), (0., 0.));
-        assert_eq!((root.node.width, root.node.height), (width, height));
-        let child = &scene.item(root.children[0]).unwrap().node;
-        assert_eq!((child.x, child.y), (width - 20., height - 20.));
-        assert_eq!((child.width, child.height), (20., 20.));
-    }
-}
+#[path = "contract/positioned.rs"]
+mod positioned;
 
 #[path = "contract/reader.rs"]
 mod reader;
+
+#[test]
+fn plain_overflow_clips_descendants_at_the_padding_edge_without_scrolling() {
+    use exact_scene::{flag, ClipRect, ScrollExtent};
+    for (overflow, clips) in [
+        (r#"overflow="hidden""#, true),
+        (r#"overflow="clip""#, true),
+        (r#"overflow="visible""#, false),
+        (r#"overflow-x="clip" overflow-y="visible""#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            r##"component App:
+  view:
+    column width=120 height=80 box-sizing="border-box" {overflow} border-radius=24 border-style="solid" border-top-width=2 border-right-width=4 border-bottom-width=6 border-left-width=8 border-color="#000000":
+      column width=180 height=160 flex-shrink=0 background-color="#0000ff"
+"##
+        ))
+        .unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        received(&mut engine, &mut scene);
+        let root = scene.tables().roots[0];
+        let child = scene.tables().items[0].children[0];
+        assert_eq!(scene.tables().items[0].node.flags & flag::SCROLLS, 0);
+        assert!(scene.row::<ScrollExtent>(root).is_none());
+        assert!(scene.scroll_clip(root).is_none());
+        let clip = scene
+            .row::<ClipRect>(root)
+            .map(|(r, _)| (r.x, r.y, r.width, r.height));
+        let expected = clips.then_some((8., 2., 108., 72.));
+        assert_eq!(clip, expected, "{overflow}");
+        assert_eq!(scene.scroll_clip(child), expected, "{overflow}");
+    }
+}
+
+#[test]
+fn text_box_trim_follows_the_paragraph_and_inherits_only_the_edge() {
+    use exact_engine_api::{Metrics, StyledPlatform};
+    use exact_schema::{TextBoxEdge, TextBoxTrim};
+    struct Measure;
+    impl StyledPlatform for Measure {
+        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+            let p = r.paragraph;
+            let h = match (p.text_box_trim, p.text_box_edge) {
+                (TextBoxTrim::TrimBoth, TextBoxEdge::CapAlphabetic) => 12.,
+                (TextBoxTrim::TrimBoth, TextBoxEdge::Ex) => 10.,
+                (TextBoxTrim::None, _) => 24.,
+                _ => 16.,
+            };
+            Metrics::new(44., h, h - 2.)
+        }
+    }
+    let plan = contract::compile(
+        r#"component App:
+  state small = false
+  action swap:
+    small = !small
+  view:
+    column text-box-edge=(small ? "ex text" : "cap alphabetic"):
+      text "Badge" text-box-trim="trim-both" testId="badge"
+      text "Plain" testId="plain"
+      button "Swap" testId="swap" press=swap
+"#,
+    )
+    .unwrap();
+    let mut input = host(VIEWPORT);
+    input.column = exact_core_plan::StyleColumn::Ios;
+    input.platform = Box::new(Measure);
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, input).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for h in [12., 10., 12.] {
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        for (name, expected) in [("badge", h), ("plain", 24.)] {
+            let id = find(&mut engine, name).unwrap();
+            assert_eq!(scene.item(id).unwrap().node.height, expected, "{name}");
+            #[cfg(exact_typography)]
+            {
+                let row = scene.row::<exact_scene::TextStyle>(id).unwrap().0;
+                let trim = if name == "badge" {
+                    TextBoxTrim::TrimBoth
+                } else {
+                    TextBoxTrim::None
+                };
+                let edge = if h == 10. {
+                    TextBoxEdge::Ex
+                } else {
+                    TextBoxEdge::CapAlphabetic
+                };
+                assert_eq!((row.trim, row.edge), (trim as u32, edge as u32));
+            }
+        }
+        let node = find(&mut engine, "swap").unwrap();
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+}

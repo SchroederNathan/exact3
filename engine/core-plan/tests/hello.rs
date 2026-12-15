@@ -29,6 +29,9 @@ fn real_hello_publishes_its_text_twice() {
     assert_eq!(first(1), first(2));
 }
 
+#[path = "hello/visibility.rs"]
+mod visibility;
+
 #[test]
 fn compiled_layout_reaches_the_scene_with_asymmetric_padding() {
     use exact_core::layout_seam::Constraints;
@@ -89,10 +92,26 @@ fn plain_text_accepts_only_inert_selection_and_outline_literals() {
             "text \"Hello\" tabindex=0",
             "text \"Hello\" autofocus=true",
         ] {
-            let missing = admit(&plan(node, "none")).unwrap().missing;
+            let control = plan(node, "none");
+            let mac = exact_core_link::DYNAMIC.admit_appkit(&control).unwrap();
+            assert_eq!(
+                mac.missing.contains_key(&format!("value.style.{key}")),
+                name != "outline-style",
+                "{node} {name}"
+            );
+            let missing = admit(&control).unwrap().missing;
             assert_eq!(missing.get(&format!("value.style.{key}")), Some(&1));
         }
     }
+    let computed = compile(
+        r#"component App:
+  state on = true
+  view:
+    input aria-label="Field" outline-style=(on ? "none" : "solid")
+"#,
+    );
+    let mac = exact_core_link::DYNAMIC.admit_appkit(&computed).unwrap();
+    assert_eq!(mac.missing.get("value.style.outline_style"), Some(&1));
     let dynamic = compile(
         r#"component App:
   state on = true
@@ -369,6 +388,9 @@ fn a_button_box_centres_its_content_and_fits_it() {
     let computed = "component App\n  state to = \"/a\"\n  view\n    column\n      link role=\"link\" href=to\n        text \"Go\"\n";
     assert!(keys(computed).is_empty(), "{:?}", keys(computed));
 }
+
+#[path = "hello/relative_percent_offset.rs"]
+mod relative_percent_offset;
 
 /// An absolutely positioned box is out of flow and placed at its insets in its
 /// containing block: the nearest positioned ancestor's padding box, or the viewport.
@@ -695,22 +717,26 @@ fn indefinite_rows_admit_alignment_with_no_cross_axis_effect() {
 }
 
 #[test]
-fn display_prefix_suffix_requires_closed_keywords() {
-    let source = include_str!("fixtures/display-prefix-suffix.contract");
-    let plan = compile(source);
-    assert_eq!(admit(&plan).unwrap().missing, Default::default());
-    assert_eq!(
-        exact_core_plan::guard_calls(&plan),
-        exact_core_plan::GUARD_CALLS
-    );
-    for value in [r#""grid""#, "name"] {
-        let seed = source.replace(r#""none""#, value);
-        let gaps = admit(&compile(&seed)).unwrap().missing;
+fn display_prefix_suffix_and_index_of_require_closed_keywords() {
+    for source in [
+        include_str!("fixtures/display-prefix-suffix.contract"),
+        include_str!("fixtures/display-index-of.contract"),
+    ] {
+        let plan = compile(source);
+        assert_eq!(admit(&plan).unwrap().missing, Default::default());
         assert_eq!(
-            gaps.get("style-binding.computed"),
-            Some(&2),
-            "{seed}: {gaps:?}"
+            exact_core_plan::guard_calls(&plan),
+            exact_core_plan::GUARD_CALLS
         );
+        for value in [r#""grid""#, "name"] {
+            let seed = source.replace(r#""none""#, value);
+            let gaps = admit(&compile(&seed)).unwrap().missing;
+            assert_eq!(
+                gaps.get("style-binding.computed"),
+                Some(&2),
+                "{seed}: {gaps:?}"
+            );
+        }
     }
 }
 
@@ -742,6 +768,9 @@ fn display_includes_requires_supported_values_on_both_branches() {
         exact_core_plan::GUARD_CALLS
     );
 }
+
+#[path = "hello/bound_display.rs"]
+mod bound_display;
 
 #[test]
 fn display_slot_toggle_has_only_two_possible_keywords() {
@@ -844,42 +873,8 @@ fn gap_separates_flex_children_only() {
     assert_eq!((block[2].y, flex[2].y), (10 * 64, 14 * 64));
 }
 
-#[test]
-fn display_empty_guards_require_closed_keywords() {
-    let source = r#"component App:
-  state query = " "
-  action edit(value: string):
-    query = value
-  view:
-    view display=(query.trim().isEmpty() ? "flex" : "none")
-"#;
-    for seed in [
-        source.replace(r#""none""#, r#""grid""#),
-        source.replace(r#""none""#, "query"),
-        source.replace(r#""none""#, "query.trim()"),
-        source.replace("isEmpty()", r#"toLowerCase() == "x""#),
-    ] {
-        let gaps = admit(&compile(&seed)).unwrap().missing;
-        assert_eq!(
-            gaps.get("style-binding.computed"),
-            Some(&1),
-            "{seed}: {gaps:?}"
-        );
-    }
-    for guard in [
-        r#"query.trim() == """#,
-        "query.isEmpty()",
-        "query.trim().isEmpty()",
-        r#"query.trim().endsWith("x")"#,
-    ] {
-        let plan = compile(&source.replace("query.trim().isEmpty()", guard));
-        assert_eq!(admit(&plan).unwrap().missing, Default::default(), "{guard}");
-        assert_eq!(
-            exact_core_plan::guard_calls(&plan),
-            exact_core_plan::GUARD_CALLS
-        );
-    }
-}
+#[path = "hello/display_guards.rs"]
+mod display_guards;
 
 #[test]
 fn layout_depth_boundary_is_admitted_before_boot() {
@@ -907,6 +902,9 @@ fn layout_depth_boundary_is_admitted_before_boot() {
     }
     assert_eq!(gaps.get("layout.depth"), Some(&1));
 }
+
+#[path = "hello/scroll_overflow.rs"]
+mod scroll_overflow;
 
 #[test]
 fn written_bit_belongs_to_the_winning_color_binding() {
@@ -969,7 +967,7 @@ fn a_dynamic_duplicate_style_requires_ordered_winners() {
 }
 
 #[test]
-fn root_font_command_refuses_math_with_a_fixed_rem_basis() {
+fn root_font_command_accepts_calculated_rem_lengths() {
     let source = r#"component App:
   action resize:
     setRootFontSize(20)
@@ -977,7 +975,8 @@ fn root_font_command_refuses_math_with_a_fixed_rem_basis() {
     view width="min(2rem, 100px)"
 "#;
     let missing = |s: &str| admit(&compile(s)).unwrap().missing;
-    assert!(missing(source).contains_key("value.style.width"));
+    assert!(missing(source).is_empty());
+    exact_core_link::emit_native(&compile(source), false, false, true, true).unwrap();
     assert!(missing(&source.replace("2rem", "50vw")).is_empty());
     assert!(missing(&source.replace("  action resize:\n    setRootFontSize(20)\n", "")).is_empty());
 }
@@ -1170,6 +1169,9 @@ fn numeric_grid_lines_admit_literals_and_closed_choices() {
         }
     }
 }
+
+#[path = "hello/eager_lists.rs"]
+mod eager_lists;
 
 #[path = "hello/grid_columns.rs"]
 mod grid_columns;
@@ -1491,3 +1493,8 @@ fn computed_direction_above_control_still_refuses_control_inheritance() {
         Some(&1)
     );
 }
+
+#[path = "hello/descriptions.rs"]
+mod descriptions;
+#[path = "hello/selection.rs"]
+mod selection;

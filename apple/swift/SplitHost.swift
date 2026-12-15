@@ -69,9 +69,12 @@ final class SplitHost {
           ?? makeNav(view: view, outlet: outlet, frame: frame, factory: makeNavController)
         columnNavs[k] = nav
       }
-      nav.view.frame = frame
       if nav.viewControllers != stack { nav.setViewControllers(stack, animated: false) }
-      nav.view.layoutIfNeeded()
+    }
+    place(view, outlet, activeCols, frames)
+    for col in activeCols {
+      let nav = col == 0 ? view.navigation[outlet] : columnNavs[key(outlet, col)]
+      nav?.view.layoutIfNeeded()
     }
     return true
   }
@@ -79,13 +82,25 @@ final class SplitHost {
   func layoutColumns(_ view: SessionView, outlet: UInt32) {
     guard let activeCols = activeColumns[outlet], activeCols.count > 1 else { return }
     let frames = computeFrames(view: view, outlet: outlet, activeCols: activeCols)
+    place(view, outlet, activeCols, frames)
+  }
+
+  private func place(
+    _ view: SessionView, _ outlet: UInt32, _ activeCols: [UInt32], _ frames: [CGRect]
+  ) {
+    if let primary = view.navigation[outlet], let secondary = columnNavs[key(outlet, 1)],
+      shareSplitColumns(primary, secondary, activeCols == [0, 1] ? frames : [])
+    {
+      return
+    }
     for (idx, col) in activeCols.enumerated() {
       let nav = col == 0 ? view.navigation[outlet] : columnNavs[key(outlet, col)]
       guard let nav else { continue }
       let frame = frames[idx]
-      if nav.view.frame != frame {
-        nav.view.frame = frame
-        nav.view.layoutIfNeeded()
+      let host = columnContainer(nav)
+      if host.view.frame != frame {
+        host.view.frame = frame
+        host.view.layoutIfNeeded()
       }
     }
   }
@@ -148,19 +163,33 @@ final class SplitHost {
   ) -> UINavigationController {
     let nav = factory(outlet)
     nav.delegate = view
-    view.hostViewController()?.addChild(nav)
-    view.addSubview(nav.view)
-    nav.view.frame = frame
-    nav.didMove(toParent: nav.parent)
+    let host = makeColumnContainer(view, nav)
+    view.hostViewController()?.addChild(host)
+    view.addSubview(host.view)
+    host.view.frame = frame
+    host.didMove(toParent: host.parent)
+    if host !== nav { host.view.layoutIfNeeded() }
     return nav
   }
 
   private func removeNav(forKey k: UInt64) {
     guard let nav = columnNavs.removeValue(forKey: k) else { return }
-    nav.willMove(toParent: nil)
-    nav.view.removeFromSuperview()
-    nav.removeFromParent()
+    let host = columnContainer(nav)
+    host.willMove(toParent: nil)
+    host.view.removeFromSuperview()
+    host.removeFromParent()
   }
+}
+
+@inline(__always) private func shareSplitColumns<T: UIViewController>(
+  _ primary: T, _ secondary: T, _ frames: [CGRect]
+) -> Bool { false }
+
+@inline(__always) private func makeColumnContainer<T: UIView>(
+  _ view: T, _ nav: UINavigationController
+) -> UIViewController { nav }
+@inline(__always) private func columnContainer<T: UIViewController>(_ nav: T) -> UIViewController {
+  nav
 }
 
 // Default zero-cost split column rect hook when `FoldHost.swift` is not linked (`P9`).
