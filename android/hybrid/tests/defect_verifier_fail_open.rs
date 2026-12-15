@@ -25,25 +25,48 @@ fn repo_root() -> PathBuf {
         .expect("canonical repo root")
 }
 
-fn adb(serial: &str, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new("adb")
-        .arg("-s")
-        .arg(serial)
-        .args(args)
-        .output()
-        .expect("invoke adb");
-    (
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+struct Emulator {
+    serial: String,
+    transport: String,
 }
 
-fn pick_available_device() -> String {
+impl Emulator {
+    fn adb(&self, args: &[&str]) -> (bool, String, String) {
+        let out = Command::new("adb")
+            .args(["-t", &self.transport])
+            .args(args)
+            .output()
+            .expect("invoke adb");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    fn idle(&self) -> bool {
+        let (ok, serial, _) = self.adb(&["get-serialno"]);
+        if !ok || serial.trim() != self.serial {
+            return false;
+        }
+        let (ok, emulated, _) = self.adb(&["shell", "getprop", "ro.kernel.qemu"]);
+        if !ok || emulated.trim() != "1" {
+            return false;
+        }
+        let (ok, dump, _) = self.adb(&["shell", "dumpsys", "accessibility"]);
+        ok && !dump.contains("Ui Automation[")
+    }
+
+    fn require_idle(&self) {
+        assert!(self.idle(), "{} disconnected or became busy", self.serial);
+    }
+}
+
+fn pick_available_device() -> Emulator {
     let requested = std::env::var("EXACT_ANDROID_SERIAL").unwrap_or_default();
     let requested = requested.trim();
     let out = Command::new("adb")
-        .arg("devices")
+        .args(["devices", "-l"])
         .output()
         .expect("run adb devices");
     assert!(
@@ -60,13 +83,15 @@ fn pick_available_device() -> String {
         if !serial.starts_with("emulator-") || (!requested.is_empty() && serial != requested) {
             continue;
         }
-        let (ok, emulated, _) = adb(serial, &["shell", "getprop", "ro.kernel.qemu"]);
-        if !ok || emulated.trim() != "1" {
+        let Some(transport) = parts.find_map(|part| part.strip_prefix("transport_id:")) else {
             continue;
-        }
-        let (ok, dump, _) = adb(serial, &["shell", "dumpsys", "accessibility"]);
-        if ok && !dump.contains("Ui Automation[") {
-            return serial.to_owned();
+        };
+        let emulator = Emulator {
+            serial: serial.to_owned(),
+            transport: transport.to_owned(),
+        };
+        if emulator.idle() {
+            return emulator;
         }
     }
     eprintln!("Android emulator unavailable (exit 77): no matching idle emulator");
@@ -97,16 +122,13 @@ impl Drop for TempStage {
     }
 }
 
-struct InstalledApk {
-    serial: String,
-    pkg: String,
-}
+struct InstalledApk<'a>(&'a Emulator);
 
-impl Drop for InstalledApk {
+impl Drop for InstalledApk<'_> {
     fn drop(&mut self) {
-        let _ = adb(&self.serial, &["shell", "am", "force-stop", &self.pkg]);
-        let _ = adb(&self.serial, &["shell", "rm", "-f", DUMP_PATH]);
-        let _ = adb(&self.serial, &["uninstall", &self.pkg]);
+        let _ = self.0.adb(&["shell", "am", "force-stop", PKG]);
+        let _ = self.0.adb(&["shell", "rm", "-f", DUMP_PATH]);
+        let _ = self.0.adb(&["uninstall", PKG]);
     }
 }
 
@@ -364,29 +386,25 @@ fn run_verify_hybrid(
     )
 }
 
-fn verify_live_launch_on_emulator(serial: &str, apk: &Path) {
-    let _guard = InstalledApk {
-        serial: serial.to_owned(),
-        pkg: PKG.to_owned(),
-    };
-    let _ = adb(serial, &["shell", "am", "force-stop", PKG]);
-    let _ = adb(serial, &["uninstall", PKG]);
-    let (ok, out, err) = adb(serial, &["install", "-r", apk.to_str().unwrap()]);
+fn verify_live_launch_on_emulator(emulator: &Emulator, apk: &Path) {
+    emulator.require_idle();
+    let serial = &emulator.serial;
+    let _guard = InstalledApk(emulator);
+    let _ = emulator.adb(&["shell", "am", "force-stop", PKG]);
+    let _ = emulator.adb(&["uninstall", PKG]);
+    let (ok, out, err) = emulator.adb(&["install", "-r", apk.to_str().unwrap()]);
     assert!(
         ok,
         "honest APK install failed on {serial}: stdout={out:?} stderr={err:?}"
     );
-    let (ok, out, err) = adb(
-        serial,
-        &[
-            "shell",
-            "am",
-            "start",
-            "-W",
-            "-n",
-            &format!("{PKG}/exact.android.ExactActivity"),
-        ],
-    );
+    let (ok, out, err) = emulator.adb(&[
+        "shell",
+        "am",
+        "start",
+        "-W",
+        "-n",
+        &format!("{PKG}/exact.android.ExactActivity"),
+    ]);
     assert!(
         ok,
         "honest APK launch failed on {serial}: stdout={out:?} stderr={err:?}"
@@ -394,9 +412,9 @@ fn verify_live_launch_on_emulator(serial: &str, apk: &Path) {
 
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        let (dump_ok, _, _) = adb(serial, &["shell", "uiautomator", "dump", DUMP_PATH]);
+        let (dump_ok, _, _) = emulator.adb(&["shell", "uiautomator", "dump", DUMP_PATH]);
         if dump_ok {
-            let (cat_ok, xml, _) = adb(serial, &["shell", "cat", DUMP_PATH]);
+            let (cat_ok, xml, _) = emulator.adb(&["shell", "cat", DUMP_PATH]);
             if cat_ok && xml.contains("Verify Probe | ok") {
                 return;
             }
@@ -441,7 +459,7 @@ fn only_package_manager_digest_refusals_qualify() {
 #[test]
 #[ignore = "requires an attached Android emulator and Android SDK"]
 fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
-    let serial = pick_available_device();
+    let emulator = pick_available_device();
     let root = repo_root();
     let real_sdk = resolve_android_sdk();
     let stage = TempStage::new("exact-android-verifier-defect");
@@ -452,7 +470,7 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         ok && stdout.contains("HybridSizes {") && stdout.contains("android_library:"),
         "honest APK verification failed: ok={ok} stdout={stdout:?} stderr={stderr:?}"
     );
-    verify_live_launch_on_emulator(&serial, &honest_apk);
+    verify_live_launch_on_emulator(&emulator, &honest_apk);
 
     let missing_dir = stage.path().join("missing-app-dir");
     let (ok, stdout, stderr) = run_verify_hybrid(&root, &honest_apk, &missing_dir, None);
@@ -484,14 +502,16 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         "seeded fail-open verifier must produce a dishonest success receipt to test refusal: ok={seeded_ok} out={seeded_out:?} err={seeded_err:?}"
     );
 
+    emulator.require_idle();
     let (install_ok, install_out, install_err) =
-        adb(&serial, &["install", "-r", tampered_apk.to_str().unwrap()]);
+        emulator.adb(&["install", "-r", tampered_apk.to_str().unwrap()]);
+    let _guard = install_ok.then(|| InstalledApk(&emulator));
     let combined = format!("{install_out}\n{install_err}");
     let refusal = digest_refusal(install_ok, &combined).unwrap_or_else(|| {
         panic!("expected a PackageManager digest refusal, installed={install_ok}: {combined:?}")
     });
     let property = |key: &str| {
-        let (ok, out, err) = adb(&serial, &["shell", "getprop", key]);
+        let (ok, out, err) = emulator.adb(&["shell", "getprop", key]);
         let value = out.trim();
         assert!(ok && !value.is_empty(), "getprop {key} failed: {err:?}");
         value.to_owned()
