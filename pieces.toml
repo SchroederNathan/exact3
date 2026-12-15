@@ -912,6 +912,7 @@ grow = [
   [11, "Use UIKit named fonts with the shared style metrics in both Apple launch paths (LLP 1242 D2.2)."],
   [10, "Keep single-line UIKit advances on the layout grid and make the same word agree at min-content (LLP 1172.004 E8)."],
   [40, "Keep the front scroll content at zero so UIKit draws the native edge, and preserve sibling order (LLP 1172.002 E7)."],
+  [108, "Select and install bounded app preferences for UIKit plans with persisted root state (LLP 1172.009 E3 E4)."],
 ]
 
 [[piece]]
