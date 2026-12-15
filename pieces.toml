@@ -911,7 +911,7 @@ grow = [
   [30, "Publish app-owned view measurements after mounting and suppress stale or duplicate reports (LLP 1024)."],
   [11, "Use UIKit named fonts with the shared style metrics in both Apple launch paths (LLP 1242 D2.2)."],
   [10, "Keep single-line UIKit advances on the layout grid and make the same word agree at min-content (LLP 1172.004 E8)."],
-  [8, "Keep positioned scroll content below UIKit edge effects in sibling paint order (LLP 1172.002 E7)."],
+  [40, "Keep the front scroll content at zero so UIKit draws the native edge, and preserve sibling order (LLP 1172.002 E7)."],
 ]
 
 [[piece]]
