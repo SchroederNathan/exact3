@@ -6,6 +6,10 @@ use exact_plan::Plan;
 
 impl crate::Links {
     fn controls_support<const SELECT: u32>(key: &str) -> bool {
+        // A control cannot supply a missing selection row or decide which text inherits it.
+        if matches!(key, "style.user_select" | "value.style.user_select") {
+            return false;
+        }
         // An open tag can select a description whose margins the host cannot supply.
         if SELECT & crate::PROPERTY_WORDS != 0
             && matches!(
