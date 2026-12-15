@@ -545,8 +545,7 @@ class = "verifier-fail-open-and-dishonest-receipts"
 platform = "android"
 unit = "android-verifier-fail-open-defect"
 seed = "android-verifier-fail-open"
-expect = ""
-awaited = "Qualify the verifier against a PackageManager signature or digest refusal on Android."
+expect = "SHA-256 digest of contents did not verify"
 
 [[defect]]
 id = "capability-door-and-transactional-refusal-web-chrome"
