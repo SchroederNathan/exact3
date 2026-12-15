@@ -11,6 +11,7 @@ whole_tables = true
 cargo_inputs = true
 
 builds = "The candidates build and drive the Android hybrid APK on an attached Android emulator."
+exclusive = ["build-directory"]
 
 requires = ["command -v adb"]
 

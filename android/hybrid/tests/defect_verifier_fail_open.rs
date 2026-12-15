@@ -337,13 +337,16 @@ fn create_fail_open_sdk(real_sdk: &Path, stage: &Path) -> PathBuf {
 }
 
 fn run_verify_hybrid(
-    tool_bin: &Path,
+    root: &Path,
     apk: &Path,
     app_dir: &Path,
     sdk_override: Option<&Path>,
 ) -> (bool, String, String) {
-    let mut cmd = Command::new(tool_bin);
-    cmd.args(["verify-hybrid"])
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root)
+        .args(["run", "--quiet", "--offline", "--profile", "host-dev"])
+        .args(["-p", "exact-android-tool", "--bin", "exact-android-tool"])
+        .args(["--", "verify-hybrid"])
         .arg(apk)
         .args(["--app-dir"])
         .arg(app_dir)
@@ -444,14 +447,7 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
     let stage = TempStage::new("exact-android-verifier-defect");
 
     let (app_dir, honest_apk) = build_honest_apk(&root, stage.path());
-    let tool_bin = root.join("target/host-dev/exact-android-tool");
-    assert!(
-        tool_bin.is_file(),
-        "expected built exact-android-tool at {}",
-        tool_bin.display()
-    );
-
-    let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &honest_apk, &app_dir, None);
+    let (ok, stdout, stderr) = run_verify_hybrid(&root, &honest_apk, &app_dir, None);
     assert!(
         ok && stdout.contains("HybridSizes {") && stdout.contains("android_library:"),
         "honest APK verification failed: ok={ok} stdout={stdout:?} stderr={stderr:?}"
@@ -459,14 +455,14 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
     verify_live_launch_on_emulator(&serial, &honest_apk);
 
     let missing_dir = stage.path().join("missing-app-dir");
-    let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &honest_apk, &missing_dir, None);
+    let (ok, stdout, stderr) = run_verify_hybrid(&root, &honest_apk, &missing_dir, None);
     assert!(
         !ok && stderr.contains("does not exist or is not a directory"),
         "missing --app-dir must fail closed: ok={ok} stdout={stdout:?} stderr={stderr:?}"
     );
 
     let origin_leak_apk = write_origin_leak_apk(&root, &real_sdk, stage.path(), &honest_apk);
-    let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &origin_leak_apk, &app_dir, None);
+    let (ok, stdout, stderr) = run_verify_hybrid(&root, &origin_leak_apk, &app_dir, None);
     assert!(
         !ok && stderr.contains("assets/exact-origin.txt"),
         "origin-leak APK must fail closed without --allow-cleartext: ok={ok} stdout={stdout:?} stderr={stderr:?}"
@@ -474,7 +470,7 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
 
     let tampered_apk = stage.path().join("tampered-plan.apk");
     write_tampered_plan_apk(&honest_apk, &tampered_apk);
-    let (ok, stdout, stderr) = run_verify_hybrid(&tool_bin, &tampered_apk, &app_dir, None);
+    let (ok, stdout, stderr) = run_verify_hybrid(&root, &tampered_apk, &app_dir, None);
     assert!(
         !ok && stderr.contains("verify APK signature failed"),
         "unseeded verifier must refuse tampered APK: ok={ok} stdout={stdout:?} stderr={stderr:?}"
@@ -482,7 +478,7 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
 
     let shadow_sdk = create_fail_open_sdk(&real_sdk, stage.path());
     let (seeded_ok, seeded_out, seeded_err) =
-        run_verify_hybrid(&tool_bin, &tampered_apk, &app_dir, Some(&shadow_sdk));
+        run_verify_hybrid(&root, &tampered_apk, &app_dir, Some(&shadow_sdk));
     assert!(
         seeded_ok && seeded_out.contains("HybridSizes {"),
         "seeded fail-open verifier must produce a dishonest success receipt to test refusal: ok={seeded_ok} out={seeded_out:?} err={seeded_err:?}"

@@ -1,4 +1,5 @@
-check = "cargo test -p exact-android --test defect_verifier_fail_open -- --include-ignored --nocapture"
+prepare = "cargo test -p exact-android --test defect_verifier_fail_open"
+check = "cargo test -p exact-android --test defect_verifier_fail_open -- --ignored --nocapture"
 hourly_seconds = 60.0
 
 unavailable_exit = 77
@@ -9,6 +10,8 @@ daily = true
 platform = "macos"
 
 package = "exact-android"
+builds = "The hybrid APK build writes the Android linker and signing artifacts in the checkout's target directory."
+exclusive = ["build-directory"]
 
 paths = ["android/hybrid", "android/tool"]
 
