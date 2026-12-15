@@ -44,25 +44,39 @@ impl Emulator {
         )
     }
 
-    fn idle(&self) -> bool {
+    fn require_idle(&self) -> Result<(), &'static str> {
         let (ok, serial, _) = self.adb(&["get-serialno"]);
         if !ok || serial.trim() != self.serial {
-            return false;
+            return Err("the selected emulator disconnected");
         }
-        let (ok, emulated, _) = self.adb(&["shell", "getprop", "ro.kernel.qemu"]);
-        if !ok || emulated.trim() != "1" {
-            return false;
+        for key in ["ro.kernel.qemu", "sys.boot_completed"] {
+            let (ok, value, _) = self.adb(&["shell", "getprop", key]);
+            if !ok || value.trim() != "1" {
+                return Err("the selected device is not a booted emulator");
+            }
         }
         let (ok, dump, _) = self.adb(&["shell", "dumpsys", "accessibility"]);
-        ok && !dump.contains("Ui Automation[")
-    }
-
-    fn require_idle(&self) {
-        assert!(self.idle(), "{} disconnected or became busy", self.serial);
+        if !ok
+            || dump.trim().is_empty()
+            || dump.contains("Can't find service")
+            || dump.contains("Ui Automation[")
+        {
+            return Err("accessibility is unavailable or busy");
+        }
+        let (ok, policy, _) = self.adb(&["shell", "dumpsys", "window", "policy"]);
+        if !ok
+            || !policy
+                .lines()
+                .any(|line| line.trim() == "screenState=SCREEN_STATE_ON")
+            || !policy.lines().any(|line| line.trim() == "showing=false")
+        {
+            return Err("the emulator display is unavailable or locked");
+        }
+        Ok(())
     }
 }
 
-fn pick_available_device() -> Emulator {
+fn pick_available_device() -> Result<Emulator, &'static str> {
     let requested = std::env::var("EXACT_ANDROID_SERIAL").unwrap_or_default();
     let requested = requested.trim();
     let out = Command::new("adb")
@@ -90,12 +104,11 @@ fn pick_available_device() -> Emulator {
             serial: serial.to_owned(),
             transport: transport.to_owned(),
         };
-        if emulator.idle() {
-            return emulator;
+        if emulator.require_idle().is_ok() {
+            return Ok(emulator);
         }
     }
-    eprintln!("Android emulator unavailable (exit 77): no matching idle emulator");
-    std::process::exit(77);
+    Err("no matching idle emulator")
 }
 
 struct TempStage(PathBuf);
@@ -388,7 +401,6 @@ fn run_verify_hybrid(
 }
 
 fn verify_live_launch_on_emulator(emulator: &Emulator, apk: &Path) {
-    emulator.require_idle();
     let serial = &emulator.serial;
     let _guard = InstalledApk(emulator);
     let _ = emulator.adb(&["shell", "am", "force-stop", PKG]);
@@ -460,7 +472,14 @@ fn only_package_manager_digest_refusals_qualify() {
 #[test]
 #[ignore = "requires an attached Android emulator and Android SDK"]
 fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
-    let emulator = pick_available_device();
+    if let Err(reason) = run_probe() {
+        eprintln!("Android emulator unavailable (exit 77): {reason}");
+        std::process::exit(77);
+    }
+}
+
+fn run_probe() -> Result<(), &'static str> {
+    let emulator = pick_available_device()?;
     let root = repo_root();
     let real_sdk = resolve_android_sdk();
     let stage = TempStage::new("exact-android-verifier-defect");
@@ -471,6 +490,7 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         ok && stdout.contains("HybridSizes {") && stdout.contains("android_library:"),
         "honest APK verification failed: ok={ok} stdout={stdout:?} stderr={stderr:?}"
     );
+    emulator.require_idle()?;
     verify_live_launch_on_emulator(&emulator, &honest_apk);
 
     let missing_dir = stage.path().join("missing-app-dir");
@@ -503,7 +523,7 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
         "seeded fail-open verifier must produce a dishonest success receipt to test refusal: ok={seeded_ok} out={seeded_out:?} err={seeded_err:?}"
     );
 
-    emulator.require_idle();
+    emulator.require_idle()?;
     let (install_ok, install_out, install_err) =
         emulator.adb(&["install", "-r", tampered_apk.to_str().unwrap()]);
     let _guard = install_ok.then(|| InstalledApk(&emulator));
@@ -524,4 +544,5 @@ fn android_verifier_refuses_deficient_apks_and_catches_fail_open_seed() {
     eprintln!(
         "seed refused: android-verifier-fail-open :: verifier accepted a modified APK rejected by PackageManager on Android API {api} ({abi}): {refusal}"
     );
+    Ok(())
 }
