@@ -133,12 +133,13 @@ impl Drop for InstalledApk<'_> {
 }
 
 fn resolve_android_sdk() -> PathBuf {
-    if let Some(sdk) =
-        std::env::var_os("ANDROID_HOME").or_else(|| std::env::var_os("ANDROID_SDK_ROOT"))
+    if let Some(sdk) = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .into_iter()
+        .find_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()))
     {
         return PathBuf::from(sdk)
             .canonicalize()
-            .expect("canonical ANDROID_HOME");
+            .expect("canonical Android SDK");
     }
     let home = std::env::var_os("HOME").expect("HOME set");
     let default = if cfg!(target_os = "macos") {
