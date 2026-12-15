@@ -175,8 +175,10 @@ final class SessionView: NSView {
       guard let self else { return event }
       if event.window === window { editorIdle.activity() }
       flushPendingFocusOut()
-      // Popovers and sheets can use a window supplied by AppKit.
-      if let owner = event.window, owner !== window, routeAppEditorKey(self, owner, event) {
+      // Only AppKit-supplied windows lack our sendEvent override.
+      if let owner = event.window, owner !== window, owner !== routeSheets.front,
+        routeAppEditorKey(self, owner, event)
+      {
         return nil
       }
       return event
@@ -417,6 +419,7 @@ final class SessionView: NSView {
       drainAppHostCommands(self, session)
       drainClipboardWrites(self)
       let err = sessionError()
+      completeModuleCommands(self, err.isEmpty)
       if err.isEmpty {
         if macCoreOffMain && !retired { flushAppScrollReports(self) }
         refreshNavigationInsets(self)
@@ -443,7 +446,8 @@ final class SessionView: NSView {
         }
       }
       try apply(revision)
-      _ = acknowledgeAppRevision(self, session, &ack)
+      let accepted = acknowledgeAppRevision(self, session, &ack)
+      completeModuleCommands(self, accepted)
       settleMacAccessory(self)
       viewport.applied(self, session, revision)
       routeSheets.settle(self)
@@ -471,6 +475,7 @@ final class SessionView: NSView {
         }
       }
     } catch {
+      completeModuleCommands(self, false)
       // Other factories in this revision may already have queued events.
       for view in views.values { retireMacNativeView(view) }
       let refused = exact_session_refuse(session, &ack)
@@ -513,6 +518,8 @@ final class SessionView: NSView {
       reveal.apply(self, arg, kind)
     case 2:
       focusMacNodeById(arg, notifyEngine: true)
+    case 60:
+      selectMacFieldText(self, arg)
     case 3:
       let prevId = activeFocusedMacNodeId()
       let owner = macInputWindow(self)
@@ -538,23 +545,24 @@ final class SessionView: NSView {
   }
 
   /// Focuses `nodeId` in AppKit (and optionally dispatches `NativeEvent.focus (4)` to the engine).
-  func focusMacNodeById(_ nodeId: UInt32, notifyEngine: Bool) {
+  @discardableResult func focusMacNodeById(_ nodeId: UInt32, notifyEngine: Bool) -> Bool {
     guard let snapshot, let node = snapshot.node(nodeId),
       !snapshot.inert(nodeId), (node.flags & SceneFlag.disabled) == 0,
       let v = views[nodeId]
-    else { return }
+    else { return false }
     let responderView = macTabKeyView(v.superview) ?? macFocusTargetView(v)
     guard !responderView.isHiddenOrHasHiddenAncestor,
       let owner = responderView.window, owner === macInputWindow(self)
-    else { return }
+    else { return false }
     if owner !== window && owner.initialFirstResponder == nil {
       owner.initialFirstResponder = responderView
     }
-    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return }
+    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
     let ok = owner.makeFirstResponder(responderView)
     if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
       deliverMacNodeFocus(nodeId, focused: true)
     }
+    return ok
   }
 
   func deliverMacNodeFocus(_ nodeId: UInt32, focused: Bool) {

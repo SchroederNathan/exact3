@@ -156,6 +156,8 @@ fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
     let config = MacosAppConfig::defaults_for("Keys");
     for (tag, extra, command, shortcut, expect) in [
         ("input", "", "focus(\"query\")", true, true),
+        ("input", "", "selectText(\"query\")", true, true),
+        ("textarea", "", "selectText(\"query\")", false, false),
         ("input", "", "focus(\"query\")", false, false),
         ("textarea", "", "focus(\"query\")", true, false),
         (
@@ -188,6 +190,12 @@ fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
         let selected = select_for_plan(&plan, &config, true);
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("class MacEditorWait"), expect, "{source}");
+        assert_eq!(
+            swift.contains("editor.selectAll(nil)"),
+            command.starts_with("selectText"),
+            "{source}"
+        );
+        assert!(selected.host_commands && !selected.window_commands);
         assert_eq!(
             swift.contains("fieldEditor(true, for: nil)"),
             expect,
@@ -935,6 +943,15 @@ fn shop_shapes_balanced_titles_on_the_list_worker_in_release() {
         let selected = select_for_plan(&plan, &config, release);
         assert!(selected.tier2 && selected.transport && selected.archive_plan.images);
         assert_eq!(selected.worker_engine, release);
+        assert!(selected.archive_plan.app_modules && selected.native_views);
+        let (header, swift) = emit_links(&selected);
+        for entry in ["take", "live", "publish", "reply"] {
+            let native = format!("exact_app_modules_{entry}");
+            let worker = format!("exact_worker_app_modules_{entry}");
+            assert_eq!(header.contains(&format!("{native}(")), !release);
+            assert_eq!(header.contains(&format!("{worker}(")), release);
+            assert_eq!(swift.contains(&format!("let {native} = {worker}")), release);
+        }
     }
 }
 

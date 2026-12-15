@@ -49,9 +49,8 @@ Without one of the two, a reviewer refuses the change.
   copied `runner/` (`exact-runner`, last commit: `2f5908b85~1`, LLP 1230), vendored
   `vendor/taffy/` (last commit: `5c8282d74~1`), legacy `engine/host/` (`f12195262~1`),
   standalone `svg-filter/` (`b29c9c664~1`), standalone `textflow/` (`5421b1b9a~1`), and
-  unshipped `scene/focus/` (`6bba7da87~1`) are deleted; copied `kernel/` (now backed directly
-  by `exact-layout`) remains only behind `contract` bake/previews, opt-in `ssr` snapshots, and
-  test/parity oracles (enforced by `vector/tests/convergence_boundaries.rs`).
+  unshipped `scene/focus/` (`6bba7da87~1`) are retired. `kernel/` holds schema, style and
+  table data. See `vector/tests/convergence_boundaries.rs` for the boundary checks.
 - **A second shipping Web host.** `web/` (`exact-static-web`) is the single shipping Web compiler
   and runtime (`LLP 1241`). Last commit holding the retired copied exact2 web stack (`host/web-js/`,
   `host/web/`, `host/web-capabilities/`, `markdown/editor/`, and exact2-only `tools/browser/`
@@ -95,9 +94,7 @@ Without one of the two, a reviewer refuses the change.
 
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
-- **A second primary authoring surface.** The comparison of a bounded TSX-like surface with Contract
-  ran once, before the documents, Exact Studio and the app templates are fixed: Contract is the one
-  primary surface (D6; `trials/surface-compare/RESULTS.md`).
+- **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).
 - **New proof layers.** Lean proofs of asynchronous behaviour (LLP 1172.024 step 6), the
   multi-executor spine of LLP 1201 over engines that do not ship, and properties that only an
   unlinked substrate reads wait until every seeded real-world defect class fails closed on the
@@ -112,7 +109,12 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-13)
+## Recorded beta waivers (2026-12-04, amended 2026-12-14)
+
+- **App-owned native modules** (owner waiver 2026-12-14, LLP 1172.008.003).
+  Shop item lookup may use app-local packages on web, iOS and Android.
+  Qualify macOS independently. Keep the thirteen standard packages locked
+  and require separate service and view evidence on each app host.
 
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.

@@ -126,13 +126,7 @@ component App:
 
 An accepted action sends its captured values in statement order. Game-side value refusals, including a number outside the game’s integer range, reach the canvas’s `error=` handler. Use `message=` on the same canvas to receive game edits as JSON with `topic` and `payload`. An edit with a nonfinite float or a 64-bit integer outside the safe integer range raises a canvas error. Subsequent edits still arrive. An older bundle can still receive text through `postMessage`. Rebuild it with input declarations to use named sends.
 
-To retry a refused input, give the send a string ID such as `sendGameMessage("world", "edit", patch, revision.toString())`. Keep the value in app state. The canvas’s `message=` action receives these JSON messages for tagged sends.
-
-- `{"type":"inputBlocked","topic":"edit","requestId":"3","limit":"messages"}` identifies a send that would exceed 64 outstanding messages. The limit is `"bytes"` when the outstanding payloads would exceed 65,536 bytes.
-- `{"type":"inputReady"}` arrives once when the worker frees space. Retry the values you retained. A large send can still block again. A closed canvas cannot wake its replacement.
-- `{"type":"inputRefused","topic":"edit","requestId":"3"}` accompanies a non-capacity error. Check the canvas error before sending a corrected value.
-
-The host never replays messages automatically. A preview can retain just the newest revision per file. A command log can keep each refused command in order. Three-argument sends keep the ordinary canvas error path.
+For [app-controlled retries](GAME-INPUT.md), pass a fourth string argument such as `sendGameMessage("world", "edit", patch, revision.toString())`. The canvas reports a blocked send by topic and ID, then sends `inputReady` when space returns. The app chooses which values to retry.
 
 To resize the game's backing buffer from a control, bind `canvas surface=world(renderScale=scale)` to a numeric Contract state such as `state scale = 1`. Set `scale = 0.5` in an action to halve the pixel ratio. The same worker keeps running and the canvas keeps its CSS dimensions. A new mount starts at the current scale. The game accepts a finite scale greater than zero and at most four. Its canvas `error=` action receives a resize refusal.
 
@@ -189,9 +183,10 @@ Use a Contract `keyframes` declaration and the `animation` shorthand on a standa
 - For a static list, use `column role="list"` and give each row `role="listitem"`.
 - To fill a compact cell with a native color well, set the color input’s `appearance="none" padding=0 border-width=0`, give it the cell’s width and height, and set `border-width=0` inside its `::color-swatch` block.
 - Use `::selection` with `color` and `background-color` on the editor that owns a selection theme. For a scrolling panel, `scrollbar-color="rail.ink transparent"` sets the thumb and track. These colors accept Forma color tokens, inherit through the subtree and yield to forced colors.
-- A native range input accepts `height` and `background-color` in `::slider-track`, `background-color` in `::slider-fill`, and `width`, `background-color` and `box-shadow` in `::slider-thumb`. Use `:hover::slider-thumb` and `:active::slider-thumb` to change the shadow while the range is hovered or dragged. The thumb is round. Its width sets the diameter. The fill follows the current value and bounds, including updates from another control.
-- For a field label, use adjacent `text` with an `id` and set `aria-labelledby` on the field.
-- Use `input type="text"` for a single line and `textarea` for multiple lines.
+- On macOS, `-webkit-font-smoothing="antialiased"` requests grayscale smoothing. Omit it to use the browser default or set `"auto"` to reset an inherited choice. Browsers that do not support the property ignore it.
+- A native range input accepts `height` and `background-color` in `::slider-track`, `background-color` in `::slider-fill`, and `width`, `background-color` and `box-shadow` in `::slider-thumb`. Use `:hover::slider-thumb` and `:active::slider-thumb` to change the shadow while the range is hovered or dragged. Inside `::slider-thumb`, `transition="box-shadow 110ms ease"` animates the shadow unless the user requests reduced motion or forced colors. The thumb is round. Its width sets the diameter. The fill follows the current value and bounds, including updates from another control.
+- Use `input type="text"` for a single line and `textarea` for multiple lines. For a field label, use adjacent `text` with an `id` and set `aria-labelledby` on the field.
+- For calendar controls, bind a string to `input type="date"` or `input type="time"`. Use `YYYY-MM-DD` for a date and `HH:mm` for a time in minutes. A native browser picker sends its local value through `input` and `change`.
 - For a heading with a related link, place the `link` beside the heading.
 - To change a hover color with selection, declare a Forma token such as `tool-hover` with values for `selection=idle` and `selection=selected`. Set `-exact-mode=(on ? "selection=selected" : "selection=idle")` on the button and use `background-color="var(--tool-hover)"` in its `:hover` block.
 - For light and dark colours, write a `light-dark(light, dark)` pair and leave `color-scheme` unset to inherit the scheme. Use a single `light` or `dark` to fix a subtree's scheme, or call `setScheme("system" | "light" | "dark")` inside an action to build a theme toggle. Form controls inherit browser defaults unless you set `background-color`/`color`, and `disabled` buttons with an explicit `background-color` need authored `opacity`.

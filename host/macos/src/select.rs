@@ -63,6 +63,7 @@ pub struct SelectedPlan {
     pub opening_keys: bool,
     pub ordered_keys: bool,
     pub prepare_editor: bool,
+    pub select_text: bool,
     pub context_menus: bool,
     pub multi_window: bool,
     pub host_commands: bool,
@@ -296,6 +297,23 @@ fn plan_uses_prop(plan: &Plan, prop: PropId) -> bool {
 
 /// Select the single staticlib archive, scene catalogue, and Swift feature flags for `plan`.
 pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> SelectedPlan {
+    use exact_apple_tool::build::native_views::local;
+    select_with_modules(
+        plan,
+        config,
+        release,
+        local::has_views(plan),
+        local::has_calls(plan),
+    )
+}
+
+pub(crate) fn select_with_modules(
+    plan: &Plan,
+    config: &MacosAppConfig,
+    release: bool,
+    local_views: bool,
+    app_modules: bool,
+) -> SelectedPlan {
     let vectors = selection::native(plan, "Svg");
     let images = selection::native(plan, "Image") || vectors;
     let custom_fonts = exact_core_link::plan_uses_custom_fonts(plan);
@@ -354,7 +372,7 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
                     && b.id == exact_schema::StyleId::Scale as u16
                     && !matches!(exact_core_plan::literal_value(plan, &b), Some(exact_plan::Value::Number(n)) if n as f32 == 1.0))
         });
-    let native_views = exact_core_link::plan_uses_native_views(plan);
+    let native_views = local_views || exact_core_link::plan_uses_native_views(plan);
     let webview = crate::reader::selected(plan);
     let video = exact_core_link::plan_uses_video(plan);
     let viewport = selection::viewport(plan);
@@ -402,7 +420,8 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
             .nodes
             .iter()
             .any(|node| exact_core_plan::suppress_focus_ring::<{ u32::MAX }>(plan, &node));
-    let native_hints = focus_ring_override
+    let native_hints = native_views
+        || focus_ring_override
         || markdown_editor
         || selection::native_hints(plan)
         || text_input_has(PropId::Type)
@@ -446,7 +465,14 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
         clock || dialog_commands,
         scroll,
         false,
-        dialogs || form_controls || context_menus || hover || pointer || field_keys || hrefs,
+        native_views
+            || dialogs
+            || form_controls
+            || context_menus
+            || hover
+            || pointer
+            || field_keys
+            || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
@@ -483,6 +509,8 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
             || host_commands
             || test_identifiers,
         ibex_carrier,
+        app_modules,
+        app_module_views: local_views,
         worker_haptics: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
@@ -517,7 +545,10 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
             .nodes
             .iter()
             .any(|node| node.node_type == NodeType::TextInput as u8 && listens(&node));
-    let can_focus = plan_uses_prop(plan, PropId::Autofocus)
+    let select_text =
+        host_commands && exact_core_plan::any_command(plan, |name, _| name == "selectText");
+    let can_focus = select_text
+        || plan_uses_prop(plan, PropId::Autofocus)
         || (host_commands
             && exact_core_plan::any_command(plan, |name, argc| name == "focus" && argc != 0));
     let keyboard_focus = keyboard && can_focus;
@@ -639,6 +670,7 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
         opening_keys: worker_engine && (keyboard || can_focus),
         ordered_keys,
         prepare_editor,
+        select_text,
         context_menus,
         multi_window,
         host_commands,
@@ -700,6 +732,8 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             mac_reader: false,
             host_requires_std: true,
             ibex_carrier: false,
+            app_modules: false,
+            app_module_views: false,
             worker_haptics: false,
             clipboard_writer: false,
             bar_menus: false,
@@ -759,6 +793,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         opening_keys: false,
         ordered_keys: false,
         prepare_editor: false,
+        select_text: true,
         context_menus: true,
         multi_window: true,
         host_commands: true,

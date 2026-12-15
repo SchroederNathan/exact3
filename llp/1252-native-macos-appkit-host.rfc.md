@@ -2,7 +2,7 @@
 
 **Type:** RFC
 **Status:** Implemented (Slices 1a, 1b, 1c, 2, 3 hardware-verified on macOS), 2026-12-10
-**Scope:** Bring native macOS AppKit `.app` builds (`aarch64-apple-darwin`) into Exact 3 under an explicit owner waiver of `rules/DEFERRED.md` §Platforms (lifting both the macOS app-host deferral and its "no check is added that only they read" clause for `host/macos/`), structured as a standalone workspace piece `host/macos/` (`exact-macos`) that reuses Exact 3's Darwin Rust runtime (`exact-apple-session`, `exact-apple-inputs`, `exact-apple-transport`, `exact-apple-shown`, `exact-core-engine`, `exact-scene`, `exact-text-coretext`, `LLP 1251.000` `Revision::replaces` row pairing) and UIKit-free Darwin Swift (`Scene.swift`, `ExglWire.swift`, `Clock.c`, `Carrier.swift`) via one shared Apple Core-product archive selector (`P11`), leaving iOS `apple/swift/` ratchets and `apps/hello` bytes at `+0 B` (`P9`). Fixes the live macOS `Table::GlyphLines` discriminant mismatch in `scene/tables/scene.json` + `scene/build.rs`, unifies colour-role emission behind an explicit product cfg (`exact_no_scene_colours`) + build-host `literal_colours` flag instead of `target_os == "ios"`, removes the `exact_core_product` `false` stub on `exact_session_scroll_quiet`, and enforces four structural AppKit performance invariants from day one across hardware-measured vertical slices (`1a` -> `1b` -> `1c` -> `2` -> `3`). Implementer: `apple` lane; shipping consumers: `apps/hello`, `apps/apple-appearance`, `apps/apple-text`, `apps/tier2-text`, `apps/notes`, `apps/shop`, and `apps/notebook` on macOS.
+**Scope:** Bring native macOS AppKit `.app` builds (`aarch64-apple-darwin`) into Exact 3 under an explicit owner waiver of `rules/DEFERRED.md` §Platforms (lifting both the macOS app-host deferral and its "no check is added that only they read" clause for `host/macos/`), structured as a standalone workspace piece `host/macos/` (`exact-macos`) that reuses Exact 3's Darwin Rust runtime (`exact-apple-session`, `exact-apple-inputs`, `exact-apple-transport`, `exact-apple-shown`, `exact-core-engine`, `exact-scene`, `exact-text-coretext`, `LLP 1251.000` `Revision::replaces` row pairing) and UIKit-free Darwin Swift (`Scene.swift`, `ExglWire.swift`, `Clock.c`, `Carrier.swift`) via one shared Apple Core-product archive selector (`P11`), leaving iOS `apple/swift/` ratchets and `apps/hello` bytes at `+0 B` (`P9`). Fixes the live macOS `Table::GlyphLines` discriminant mismatch in `scene/tables/scene.json` + `scene/build.rs`, unifies colour-role emission behind an explicit product cfg (`exact_no_scene_colours`) + build-host `literal_colours` flag instead of `target_os == "ios"`, removes the `exact_core_product` `false` stub on `exact_session_scroll_quiet`, and enforces four structural AppKit performance invariants from day one across hardware-measured vertical slices (`1a` -> `1b` -> `1c` -> `2` -> `3`). Implementer: `apple` lane; shipping consumers: `apps/hello`, `apps/apple-appearance`, `apps/apple-text`, `apps/tier2-text`, `apps/notes`, `apps/shop`, and `apps/notes/fixtures/local` on macOS.
 **Systems:** `host/macos/`, `scene/`, `engine/core-engine/`, `engine/core-link/`, `engine/core-plan/`, `apple/`, `cli/`, `toolchain/`
 **Governs:** `host/macos/`, `scene/build.rs`, `engine/core-engine/build.rs`, `engine/core-engine/src/border.rs`, `engine/core-engine/src/publication.rs`, `engine/core-link/src/paint_values.rs`, `engine/core-link/src/style.rs`, `engine/core-plan/src/lib.rs`, `apple/inputs/entries.rs`, `apple/inputs/captured.rs`, `apple/tool/src/build/core_product.rs`, `cli/src/ops/release.rs`
 **Related:** LLP 0000, LLP 1053.000, LLP 1059, LLP 1115, LLP 1115.002, LLP 1158.003, LLP 1172 (P1–P3, P9–P19), LLP 1172.002, LLP 1172.008.000, LLP 1172.017, LLP 1172.023.000, LLP 1177.010 (W1–W10), LLP 1185.003, LLP 1186.003, LLP 1190, LLP 1207 (D8, D9), LLP 1209.010 (D3), LLP 1212, LLP 1212.003, LLP 1236.000, LLP 1240.002, LLP 1240.003, LLP 1240.005, LLP 1242, LLP 1251.000
@@ -105,6 +105,14 @@ host and an AppKit adapter. Each session owns its module. A factory marked `firs
 can create its view during the first apply. Other factories wait until the first scene
 has been acknowledged. The container follows the scene's padding-edge clip. Visible
 overflow never expands its hit area (LLP 1172.008 E4).
+
+Before attaching a new native container, place it once using the snapped scene
+frame and fit its child to the logical bounds. A child can choose its initial
+viewport as it enters the window. Its size must be independent of whether
+the parent has already entered that window. An intrinsic measurement can
+still arrive later. A zero scale retains the hidden placement rule.
+The module fixture checks the first window size of fixed panels, including
+a 120 by 60 point child displayed at half scale.
 
 The host checks the mounted instance and node generation again when it delivers a
 queued event. A removal invalidates the instance before calling its destructor.
@@ -402,7 +410,8 @@ previous responder only if its window is exposed and still owns it.
 A sheet has its own responder chain. Let the focused control handle
 the key first. Pass remaining keys from the foreground sheet to the
 session's key dispatcher. Ignore keys from a covered or closing sheet.
-Escape cancels the topmost dialog or, if none is open, invokes Back.
+A focused editor can handle Escape to blur. An unhandled Escape
+cancels the topmost dialog or, if none is open, invokes Back.
 
 Keep a sheet's Tab cycle inside its pane. Use the same rank and
 reading order rules as the document. When the sheet window holds
@@ -414,7 +423,10 @@ The direct and worker `mail::list_navigation` exercises open Compose
 through a route, push an address picker and open a nested confirmation.
 Check actual AppKit windows, independent sizes and insets, toolbar
 buttons, enabled and disabled Back, focus on return and reopening.
-Type in the message editor, press Space on the focused button and send
+Type immediately after requesting editor focus, then issue a page
+command immediately after Escape blurs the editor. In the worker
+exercise, resign the sheet with a character waiting and check that
+it never reaches the draft. Press Space on the focused button and send
 J with and without a focused control. Check which page receives each J
 before and after Escape closes the nested sheet. Check that a handled
 Tab leaves focus in place. On the Recent page, exercise both directions
@@ -555,6 +567,29 @@ The list navigation exercises press a row with different document and sheet heig
 `mail::list_pointer_on_appkit` and `mail::list_pointer_on_main` send window events through the worker and direct paths. They move the pan target under capture, check the reserved axis and release speed, and combine pan with pointer and press handlers. They drag a seven-point divider beyond its bounds, check the last move before release, resign the window during a drag and distinguish a click from a drag and a replacement. Attach a toolbar between down and up. Check that the button receives the release without a click, the covered divider cannot capture a new press and the system keeps its cursor.
 
 #### Revealing a selection
+
+Give AppKit the measured size of the scroll document on each axis.
+`NSClipView.documentRect` fills spare space inside the insets. A 300-point
+document in a 400-point clip with a 66-point toolbar has no travel.
+Compare both limits against a native clip in
+`appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
+Keep a virtual list on its vertical axis. For other documents report
+horizontal travel when only the inset-adjusted width overflows. When
+both axes can move, keep the horizontal axis for a strip wider than
+the pane whose height fits the pane. When the axis changes or
+a regular document gains or loses travel after a report,
+refresh the position and maximum together even when the
+clip stays still. Read the final range when several resizes precede
+one delivery. A layout change alone cannot finish a gesture.
+Record the axis and maximum the worker accepted. Resample a range
+change after a new revision only for the same session, publication,
+view and node generation. A stale or refused completion cannot
+cancel the new range. Retry the geometry alone. Keep a pending
+drag live across resizes even if the axis switches back before
+delivery. Compare the pending position and maximum with the
+clip even while its origin is negative inside the leading inset.
+Settle the drag when the gesture ends. Growing the document below
+a stationary row preserves its hover target.
 
 Apply `scrollIntoView` after the scene that contains the target. Walk the
 scene from the target out through each enclosing scroll view, including
@@ -792,7 +827,7 @@ The clip view owns the legal bounds. Its resting origin includes negative leadin
   4. **Measured Slice 1c Apps:** `apps/apple-list` (against local fixture server), `apps/notes`, and `apps/shop`.
 
 #### Slice 2 (Post-Slice-1) — `LLP 1115.002` Native Mac Structure & Local Origin
-- Typed `NSMenu` bar projection (custom top-level menus, separators, ordering, tooltips, `NSMenuItemValidation`, checkmarks, O(1) `[KeyChord: [UInt32]]` root `performKeyEquivalent` map), context menus, `NSPopover`, `NSAlert`, `NSWindow.beginSheet` (`SheetTransitions`), multi-window `NSWindow` over `apple/src/window.rs` (`ExactApp`), `NSSplitViewController`, `window-controls-overlay`, `NSGlassEffectView`/`NSVisualEffectView` (`LLP 1053.000`), `apps/notebook` + `apps/notebook-auth` (`exact-apple-origin` + Keychain), `session/macos` CLI host (`exact open macos /`), and `Host::Appkit` (`Paint -> Layer`) if Slice 1b measurements show per-row `NSView` overhead warrants it.
+- Typed `NSMenu` bar projection (custom top-level menus, separators, ordering, tooltips, `NSMenuItemValidation`, checkmarks, O(1) `[KeyChord: [UInt32]]` root `performKeyEquivalent` map), context menus, `NSPopover`, `NSAlert`, `NSWindow.beginSheet` (`SheetTransitions`), multi-window `NSWindow` over `apple/src/window.rs` (`ExactApp`), `NSSplitViewController`, `window-controls-overlay`, `NSGlassEffectView`/`NSVisualEffectView` (`LLP 1053.000`), `apps/notes/fixtures/local` + `apps/notes/release` (`exact-apple-origin` + Keychain), `session/macos` CLI host (`exact open macos /`), and `Host::Appkit` (`Paint -> Layer`) if Slice 1b measurements show per-row `NSView` overhead warrants it.
 
 #### Slice 3 (1.0 GA) — Desktop Packages, Drag-and-Drop, Worlds & Notarized Packaging
 - Host-carrier AppKit drag-and-drop (`NSDraggingDestination`/`NSDraggingSource`), `@exact/desktop-{window,shell,update}` + `@exact/global-shortcuts`, embedded Metal worlds (`apple/world`), `AVPlayerLayer` `<video>`, `NSTableView` semantic tables, and hardened-runtime signed/notarized `.app`/`.dmg` + digest-keyed symbol archives (`LLP 1209.004`).
@@ -913,7 +948,7 @@ Measured via `cargo test --locked -p exact-macos --test appkit_hardware -- --ign
 | **Slice 1c** | **Native images** (SF Symbol + bundled PNG + `contain`/`cover` + tint) | `3,037,072 B` | `3` `SceneImageView`s mounted, live tint toggle, warm `197.9 ms` | **`1`** | **`0`** |
 | **Slice 1c** | **`apps/notes`** (live `URLCarrier` HTTP + router) | `6,608,288 B` (dev) | Fetched & rendered live loopback notes `["Alpha note", "Beta note"]` | **`1`** | **`0`** |
 | **Slice 1c** | **Stampable dynamic-core `exact dev macos` host** | `10,253,072 B` (dev) | Warm re-stamp of `apps/apple-vectors` in **`23.0 ms`** (`28` views rendered) | **`1`** | **`0`** |
-| **Slice 2** | **`apps/notebook`** (`exact-apple-origin` + `MacOriginStartup`) | `5,626,656 B` | Embedded `Resources/origin.plan`, initialized local Origin store, typed & added note (`7` views) | **`1`** | **`0`** |
+| **Slice 2** | **`apps/notes/fixtures/local`** (`exact-apple-origin` + `MacOriginStartup`) | `5,626,656 B` | Embedded `Resources/origin.plan`, initialized local Origin store, typed & added note (`7` views) | **`1`** | **`0`** |
 | **Slice 2** | **Interactive `MacControlServer`** (`AF_UNIX` socket) | (dev host) | `ping` -> `show` (`19` views) -> `close` clean shutdown over domain socket | **`1`** | **`0`** |
 | **Slice 3** | **`apps/plant-life`** (embedded 3D Metal `MacWorldView` + baked shaders/assets) | `19,097,216 B` | Verified `macos` baked shaders (`1.17 MB`) + dual-family assets (`6.00 MB`), zero `naga::` symbols, `52` HUD+world views mounted on `CAMetalLayer` | **`1`** | **`0`** |
 | **Slice 3** | **Release `.dmg` & `.dSYM` packaging** (`hdiutil` + `dsymutil`) | — | `Hello.dmg` `1,282,985 B` (`UDZO` with `/Applications` link) + digest-keyed `.dSYM.zip` | — | — |
@@ -1933,6 +1968,10 @@ recycle the rows leaving the window before the next large step.
 If the clip turns twice near the same edge, the second turn can need
 those edge rows immediately. Keep them within the existing window
 when the full buffer ahead still fits (LLP 1190 C10).
+In a dense list the last report can be over a viewport from the edge
+while the clip still reaches the edge without a report. On the first
+step back, retain the measured rows ahead within the same limit. This
+avoids dropping rows just before the clip needs them again.
 
 If the worker queue fills, keep the unaccepted position in the window's
 pending reports. Retry after draining the worker, including a wake that
@@ -1972,6 +2011,14 @@ ends, keeping the unused part behind the clip lets a fast return reuse
 those rows. A turn inside the quiet interval can hide part of that
 movement from Core. In a dense list, prepare for the burst even on a
 shorter step if two steps would leave at least a row uncovered.
+If a dense list needs to extend the buffer during a fast movement,
+doing all the work in one refill can delay the rows needed first.
+Away from the ends, Core can spread the growth across two movements
+while keeping the next two steps covered within the lead limit.
+As a dense list slows into an edge, keep the measured rows that fit in
+the clipped part of the three-step buffer. A return can accelerate before
+the worker replies. Carry the reserve forward for up to three current
+steps and release it as movement slows (LLP 1190 C10).
 AppKit continues to report the actual clip position.
 
 The mail test holds the quiet interval fixed near the end of the list.

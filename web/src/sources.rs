@@ -88,6 +88,10 @@ pub(crate) fn has_record(plan: &Plan) -> bool {
     plan.resources.iter().any(|r| contains(plan, r.ty, 0))
 }
 pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) -> Checked<String> {
+    // The compiler's private unit receiver commits an effect without a result slot.
+    if path == Some("@local/effects") && plan.type_(ty).kind == TypeKind::Unit {
+        return Ok("null".into());
+    }
     decode_reply(plan, ty, value, path, false)
 }
 fn decode_reply(
@@ -648,7 +652,7 @@ fn wire_unhandled_failure_log(plan: &Plan, mut runtime: String) -> Checked<Strin
 #[path = "sources_tests.rs"]
 mod tests;
 
-/// Every request carrier has one admission row. Secrets require a session store.
+/// Every request carrier has one admission row. The web session backend holds secrets.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Carrier {
     Method,
@@ -670,7 +674,7 @@ pub(crate) fn carrier(row: Carrier) -> Result<(), &'static str> {
         | Carrier::GraphqlBody
         | Carrier::Pointer => Ok(()),
         Carrier::SecretHeader => Err(
-            "source secret header needs a session secret store; use a public header or a server endpoint",
+            "web refuses a source secret header. Configure auth.web as a cookie-session and send the request to a same-origin backend that adds the header",
         ),
     }
 }

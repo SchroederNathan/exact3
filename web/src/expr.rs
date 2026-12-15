@@ -1018,7 +1018,14 @@ fn lower_checked(
                         .ok_or("send arguments")?;
                     let args: Vec<_> = stack.split_off(n).into_iter().map(|a| a.js).collect();
                     let name = plan.str(exact_plan::StrId(i.args[1] as u32));
-                    if plan.facts.app_module.has_source(name) {
+                    if plan.facts.modules.is_local(plan, name) {
+                        let call = plan
+                            .facts
+                            .modules
+                            .call(plan, name, &args)?
+                            .ok_or("missing local module")?;
+                        statements.push_str(&format!("moduleSend({id},{call});"));
+                    } else if plan.facts.app_module.has_source(name) {
                         let args = crate::app_data::esm::source_arguments(plan, name, &args)?;
                         statements.push_str(&format!("send({id},{},[{args}]);", quote(name)));
                     } else {
@@ -1178,14 +1185,11 @@ fn lower_checked(
                 Opcode::Field => {
                     let record = pop(&mut stack)?;
                     if record.failure
-                        && id != 0
+                        && id == 1
                         && plan.mutations.is_empty()
                         && plan.resource_pages.is_empty()
                     {
-                        return Err(
-                        "resource failure projection beyond code: its message is the host's text"
-                            .into(),
-                    );
+                        return Err("resource failure message is host-specific".into());
                     }
                     let printed = Entry {
                         projection: Some((record.js.clone(), id)),

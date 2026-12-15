@@ -5,6 +5,19 @@ import AppKit
   return old as? SceneNativeViewContainer ?? SceneNativeViewContainer(frame: .zero)
 }
 
+// A native child can choose its initial viewport when it enters a window.
+// Give it the logical bounds even if the container's frame is scaled.
+@MainActor func placeNewMacNativeView(
+  _ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot
+) -> Bool {
+  guard let container = view as? SceneNativeViewContainer, container.superview == nil else {
+    return false
+  }
+  _ = placeMacView(container, frame, id, snapshot)
+  container.fitChild()
+  return true
+}
+
 @MainActor func configureMacNativeView(
   _ view: NSView, _ host: SessionView, _ node: ExactSceneNode, _ blocked: Bool
 ) throws -> Bool {
@@ -14,7 +27,7 @@ import AppKit
   if let snapshot = host.snapshot {
     container.applyNativeClip(snapshot.row(node.node, .cliprect), snapshot.row(node.node, .paint))
   }
-  try host.syncNativeViewFace(node.node, moduleType: exactModule)
+  try host.syncNativeViewFace(node.node)
   return true
 }
 
@@ -50,7 +63,7 @@ extension SessionView {
         container.nonce == nonce, views[id] === container
       else { return }
       do {
-        try syncNativeViewFace(id, moduleType: exactModule)
+        try syncNativeViewFace(id, accepted: true)
       } catch {
         presentRefusal(String(describing: error))
       }

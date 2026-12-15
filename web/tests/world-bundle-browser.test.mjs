@@ -94,14 +94,14 @@ component App:
           :active:
             cursor="grabbing"
           :focus-visible:
-            outline="2px solid #ff0000"
-            outline-offset=2
+            ${late ? '' : 'outline="2px solid #ff0000"\n            outline-offset=2'}
             box-shadow="0 0 0 3px #336699"
           button "Add" testId="post" press=post
         ${grouped ? 'for slot in slots key=slot:\n          text slot.toString() testId="neighbor"' : ''}
       ${viewport ? 'text screen.devicePixelRatio.toString() testId="ratio"' : ''}
       text hud.count.toString() testId="count"
       text (match failure(hud) { case some(why) => why.code, case none => "" }) testId="failure-code"
+      text (match failure(hud) { case some(why) => why.reason, case none => "" }) testId="failure-reason"
       text (match pixels.pixelWidth { case some(w) => w, case none => 0 }).toString() testId="pixels"
       text event testId="event"
       text errorText testId="error"
@@ -185,7 +185,12 @@ component App:
     await wait('scale changed during startup','mounts[1].scales.length===1');
     expect(await evaluate(`const backing=mounts[1].canvas, wrapper=backing.parentElement;
       backing.focus(); [backing.matches(':focus-visible'), getComputedStyle(wrapper).boxShadow.includes('rgb(51, 102, 153)')]`)).toEqual([true,true]);
-    expect(await evaluate("[getComputedStyle(wrapper).outlineStyle,getComputedStyle(wrapper).outlineOffset]")).toEqual(['solid','2px']);
+    if(late){
+      expect(await evaluate('getComputedStyle(backing).outlineStyle')).not.toBe('none');
+    }else{
+      expect(await evaluate("[getComputedStyle(wrapper).outlineStyle,getComputedStyle(wrapper).outlineOffset]")).toEqual(['solid','2px']);
+      expect(await evaluate('getComputedStyle(backing).outlineStyle')).toBe('none');
+    }
     const point=await evaluate(`const rect=backing.getBoundingClientRect(), x=rect.right-8, y=rect.bottom-8;
       [x,y,document.elementFromPoint(x,y)===backing]`);
     expect(point[2]).toBe(true);
@@ -250,7 +255,7 @@ component App:
     await evaluate("wrapper.addEventListener('error',event=>window.refusedTopic=event.error?.topic,{once:true});mounts[1].reject(Object.assign(Error('zoom refused'),{code:'game.invalid-input',topic:'zoom'}))");
     await wait('send refusal', "id('error').textContent.includes('zoom refused')");
     expect(await evaluate("JSON.parse(id('event').textContent)")).toEqual({type:'inputRefused',topic:'zoom',requestId:'retry'});
-    expect(await evaluate("[id('failure-code').textContent,window.refusedTopic]")).toEqual(['game.invalid-input','zoom']);
+    expect(await evaluate("[id('failure-code').textContent,id('failure-reason').textContent,window.refusedTopic]")).toEqual(['game.invalid-input','zoom','zoom']);
     const liveError=await evaluate("id('error').textContent");
     await evaluate("id('post').click()");
     await evaluate('(()=>{'+blocked+'})()');
@@ -264,6 +269,7 @@ component App:
     expect(await evaluate('[mounts[1].scales,mounts[2].options.renderScale]')).toEqual([[0.5,0.25,0.0625],0.03125]);
     await evaluate("mounts[2].fail(Error('device unavailable'))");
     await wait('startup error',"id('error').textContent.includes('device unavailable')");
+    expect(await evaluate("[id('failure-code').textContent,id('failure-reason').textContent]")).toEqual(['world','']);
     expect(await evaluate('[mounts[1].closes,mounts[2].canvas.parentElement.inert]')).toEqual([1,false]);
   }finally{
     await browser?.close();

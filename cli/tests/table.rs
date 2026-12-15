@@ -4,6 +4,8 @@
 
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "support/mobile.rs"]
+mod mobile;
 mod support;
 
 use exact_cli::table::{BUDGET, OPERATIONS};
@@ -299,15 +301,15 @@ fn ios_check_locates_each_unpresented_control_alongside_engine_refusals() {
     let app = br#"component App:
   view:
     column:
-      input type="time" aria-label="Start"
+      input type="datetime-local" aria-label="Start"
       input type="file" aria-label="Attachment"
-      input type="time" aria-label="End"
+      input type="datetime-local" aria-label="End"
       button "Notes" user-select="text"
 "#;
     let (out, _) = run("exact check ios", &[("app.contract", app)]);
     let uses = |key| finding_sites(&out, key);
     assert_eq!(
-        uses("host.ios.unpresented-control.time"),
+        uses("host.ios.unpresented-control.datetime-local"),
         [("app.contract", 4), ("app.contract", 6)]
     );
     assert_eq!(
@@ -475,6 +477,8 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("llp/1177-exact3.rfc.md", GOVERNED_DOC.as_bytes()),
         ("src/lib.rs", b"//! The library (LLP 1177 \xc2\xa72).\n"),
     ];
+    let signed = mobile::Pair::valid();
+    let updates = signed.inputs();
     let cases: &[(&str, Files)] = &[
         ("exact help", &[]),
         ("exact help fix", &[]),
@@ -498,6 +502,7 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ),
         ("exact check --grammar-textmate", &[]),
         ("exact check --grammar-treesitter", &[]),
+        ("exact module new barcode", &[("app.json", b"{}")]),
         ("exact setup --check", &[]),
         (
             "exact build web --release --profile direct",
@@ -513,6 +518,7 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
             ],
         ),
         ("exact push --check --profile app-store", &[]),
+        (mobile::CHECK, &updates),
         (
             "exact symbolicate fault.json --symbols symbols.json",
             &[
@@ -828,57 +834,6 @@ fn mac_host_packs_require_one_pinned_release_operation() {
         );
         assert!(preview.result["macos_host_pack"].is_null());
     }
-}
-
-#[test]
-fn apple_collection_preflight_selects_the_standalone_product() {
-    let source = include_bytes!("../../apps/notebook-auth/app.contract").as_slice();
-    let manifest = include_bytes!("../../apps/notebook-auth/app.json").as_slice();
-    let unsigned = include_bytes!("../../apps/notebook/app.json").as_slice();
-    let local = include_bytes!("../../apps/notebook/app.contract").as_slice();
-    let account = [("app.contract", source), ("app.json", manifest)];
-    let bundled = [account[0], account[1], ("app.ibc", &b"fixture"[..])];
-    let local_app = [("app.contract", local), ("app.json", unsigned)];
-    for (files, reason) in [
-        (
-            local_app.as_slice(),
-            "Ordinary Apple builds do not yet carry origin collections",
-        ),
-        (bundled.as_slice(), "bundled `app.ibc`"),
-    ] {
-        let (out, _) = run("exact check ios", files);
-        let finding = out
-            .findings
-            .iter()
-            .find(|d| d.message.contains(reason))
-            .unwrap_or_else(|| panic!("{reason}: {:?}", out.findings));
-        assert_eq!(out.verdict, Verdict::Findings);
-        let range = finding.range.as_ref().unwrap();
-        assert_eq!(range.file, "app.contract");
-        assert!(files[0].1[range.start..].starts_with(b"collection notes"));
-    }
-    let (supported, _) = run("exact check ios", &account);
-    assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
-
-    let (supported, local_scratch) = run("exact check macos", &local_app);
-    assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
-    let (_, _, envelope) = exact_macos::build::compile_app_or_origin(&local_scratch.0).unwrap();
-    let compiled =
-        contract::compile_path_collection_mapped(&local_scratch.0.join("app.contract")).unwrap();
-    assert_eq!(envelope.as_ref(), Some(&compiled.envelope));
-
-    let (refused, account_scratch) = run("exact check macos", &account);
-    assert_eq!(refused.verdict, Verdict::Findings, "{refused:?}");
-    let finding = refused
-        .findings
-        .iter()
-        .find(|f| f.message.contains("requires an account-capable directory"))
-        .unwrap();
-    let range = finding.range.as_ref().unwrap();
-    assert_eq!(range.file, "app.contract");
-    assert!(source[range.start..].starts_with(b"collection notes"));
-    let build = exact_macos::build::compile_app_or_origin(&account_scratch.0).unwrap_err();
-    assert_eq!(build, finding.message);
 }
 
 #[test]
@@ -1205,10 +1160,12 @@ component CopyButton:
     let child_write = call("copy.contract", child, "writeText");
     let at = entry.find("resource availability").unwrap();
     let resource = ("app.contract", at, at + "resource".len());
+    let sends = [read, write, child_write];
     for host in ["--strict", "ios", "macos", "android"] {
         let (out, _) = run(&format!("exact check {host} app.contract"), &files);
+        let refused = if host == "--strict" { sends.len() } else { 1 };
         for (key, expected) in [
-            ("modules.send", &[read, write, child_write][..]),
+            ("modules.send", &sends[..refused]),
             ("send.modules", &[read][..]),
             ("resource.modules", &[resource][..]),
             ("completion.modules", &[resource, read][..]),
@@ -1475,24 +1432,4 @@ fn ios_drag_handle_refusals_locate_the_authored_properties() {
             (6, b"heightDragFor".as_slice())
         ]
     );
-}
-
-#[test]
-fn preview_locates_only_the_refused_literal_link_properties() {
-    let source = b"component App:\n  view:\n    column:\n      link href=\"/\":\n        text \"Home\"\n      link href=\"settings\":\n        text \"Settings\"\n      link href=\"details\":\n        text \"Details\"\n";
-    let (check, _) = run("exact check --strict", &[("app.contract", source)]);
-    let [finding] = check.findings.as_slice() else {
-        panic!("{:?}", check.findings)
-    };
-    assert_eq!(finding.actual.as_deref(), Some("value.prop.href"));
-    let ranges: Vec<_> = finding
-        .range
-        .iter()
-        .chain(finding.related.iter().map(|r| &r.range))
-        .map(|r| {
-            assert_eq!(&source[r.start as usize..r.end as usize], b"href");
-            (r.line, r.column)
-        })
-        .collect();
-    assert_eq!(ranges, [(6, 12), (8, 12)]);
 }

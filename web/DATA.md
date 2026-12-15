@@ -4,9 +4,24 @@
 
 Author app logic on the `Contract -> .ts -> Rust` ladder:
 
-- **Declared HTTP reads and mutations:** write `source` blocks (`url`, `method`, `body json`, `header "Authorization" "Bearer {secret:name}"`) in Contract and call them from `resource` and `mutation` (`send`).
+- **Declared HTTP reads and mutations:** write `source` blocks (`url`, `method`, `body json`, `header`) in Contract and call them from `resource` and `mutation` (`send`).
 - **Durable local rows** on hosts with an origin collection port use Contract `collection` and `write`. For static publication, see [Offline data on the web](#offline-data-on-the-web).
 - **TypeScript (`app.ts`)** exports one named pure function per declared Contract source. Share helpers with named relative imports such as `import { label } from "./effects/label"`. Static web checks every imported `.ts` file inside the app, up to 256 KiB per file, and publishes the group as browser ES modules. Use declared Contract sources for HTTP mutations and authenticated requests. A keyed resource can call the same export for each item. For example, `resource answers = read(id) for id in ids as shape string` calls `read(id)` and returns answers in the order of `ids`.
+
+With the TypeScript tools installed, `exact check web` and static publication check the selected `app.ts` files against the same generated source declarations as `contract build`. A call such as `greet(name)` cannot use an export requiring both `name` and `suffix`. Supply the second argument or make it optional in the export. Editor checks use the supplied Contract buffers. If the tools are unavailable, `web.ts-check-skipped` reports the missing signature check. The publisher still checks imports, exports and purity.
+
+### Calling an API after web sign-in
+
+For a page at `https://app.example.org` whose API requires a bearer token, expose the API through a backend on `https://app.example.org`. Configure `auth.web.kind` as `cookie-session` and set its `session`, `signIn` and `signOut` paths. The backend holds the token and sets an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie. The browser sends that cookie to the page’s own origin. The backend checks the session and adds the bearer header when it calls the upstream API.
+
+```contract
+type Profile = { name: string }
+
+source me() -> Profile:
+  url "https://app.example.org/api/me"
+```
+
+Call `me()` from a resource gated on `account.state == "signed-in"`. Send writes to the same backend using a declared source and mutation. A `{secret:…}` source header is refused by the web publisher. The current cookie-session publisher supports an interactive page without Contract routes. See the [account manifest](tests/auth-cookie/app.json) and [working Contract reads and writes](tests/auth-cookie/app.contract).
 
 ### Porting an Exact 2 data module
 
@@ -22,9 +37,9 @@ A web action can keep `copyText(value)` when `app.json` declares the `clipboard.
 
 ### Offline data on the web
 
-Run `exact check web app.contract --json` in the app directory before porting a collection. The unqualified check accepts both Notebook declarations. Host admission depends on where the rows live.
+Run `exact check web app.contract --json` in the app directory before porting a collection. The unqualified check accepts both Notes declarations. Host admission depends on where the rows live.
 
-| Target | [Notebook](../apps/notebook/app.contract) (local rows) | [Notebook Auth](../apps/notebook-auth/app.contract) (account rows) |
+| Target | [Local fixture](../apps/notes/fixtures/local/app.contract) (local rows) | [Notes release](../apps/notes/release/app.contract) (account rows) |
 | --- | --- | --- |
 | Static web | Refused | Refused |
 | Android | Refused | Refused |
@@ -38,6 +53,25 @@ For a small preference or draft, declare a root slot such as `state draft = "" p
 For an offline web editor with thousands of records, store rows in IndexedDB from an app-owned view. Declare the view tag (for example, `"modules": ["diary-editor"]`) in `app.json` and mount `diary-editor` in Contract. Implement the view in `modules/web/index.js` and keep shared calculations in pure TypeScript. The [app-owned view example](src/modules.rs#L561-L601) shows the module exports, Contract props and message handler.
 
 Open a database with a stable app-specific name and create an object store with `keyPath: "id"` during its version upgrade. Read an entry with `get(id)`. Save an insert or edit with `put(record)` in a `readwrite` transaction, keeping the same ID on edits. Report success when the transaction completes, surface open or transaction failures to the editor, and close the database when the view is destroyed. The same browser profile and serving origin can reopen those rows after publication. The view owns schema upgrades. If it syncs edits, store each pending edit with its retry ID and reuse that ID on retry. Local writes work offline once the page has loaded. An offline launch also needs a cached page and assets.
+
+#### Signed-out Notes on the web
+
+**Blocked on web support for one local collection.** The first milestone is to run [the local Notes fixture](../apps/notes/fixtures/local/app.contract) unchanged while signed out. The storage backend is still open. Account storage, multiple collections and aggregate queries are separate work.
+
+In a clean copy of `apps/notes/fixtures/local`, run both commands with a fresh output path.
+
+```sh
+exact check web app.contract --json
+exact --static-web build . --out ../site
+```
+
+Today both commands report `web.input-invalid` at the `notes` declaration and the build writes no site. Use the following checks to track the port.
+
+- [ ] Both commands succeed. Serve the published site in a fresh browser profile.
+- [ ] Add two notes with distinct titles. Verify that the newer note appears first and record both IDs.
+- [ ] Edit and save the older note. Verify that it moves to the top by `updatedAt desc`, retains its ID and leaves exactly two notes.
+- [ ] Reload on the same origin. Verify both IDs, the edited title and the order.
+- [ ] Serve a second publication with a changed plan digest on the same origin. Reopen it in the same profile without clearing storage and verify the same two notes and order.
 
 ### Reads and saves in a routed form
 
@@ -73,13 +107,18 @@ A malformed event stops this reader. Earlier commits remain visible. Refresh exp
 
 ## Preview a selected Markdown document
 
-Turn on `"web_live_markdown": true` in the manifest and use `text event.text markup="markdown"` for a single reply. For a transcript, read a list field directly from an ungated resource or pass the field to a component as a list prop.
+Turn on `"web_live_markdown": true` in the manifest and use `text event.text markup="markdown"` for a single reply. For a transcript, read a list field directly from a live resource or pass the field to a component as a list prop. The resource can wait for startup with a `when` gate.
 
 ```contract
 for entry in reply.entries key=entry.id:
-  text entry.text markup="markdown"
+  column gap=4:
+    text entry.id
+    if entry.assistant:
+      text entry.text markup="markdown" testId=entry.id
+    else:
+      text entry.text
 ```
 
-Keep the text as the only node in the row. Use a stable row field as the key so changing one reply or moving it leaves the others formatted without parsing them again. Avoid filters, nested loops, windowing and handlers on the row.
+Use a stable row field as the key. The reader formats only the selected text, so a user message like `**hello**` stays literal. Moving a reply leaves it formatted without parsing it again. Plain text siblings may show literals or row fields. An optional `column` or `row` can use numeric `gap` and `padding`. Keep one Markdown binding per row and avoid filters, nested loops, windowing and handlers. A precomputed row still requires a single unconditional Markdown text with constant properties.
 
 The publisher includes the shared Rust reader only for a changing binding. The bundled server uses the recorded script digests and `'wasm-unsafe-eval'` on this page. On an external host use its recorded `reader_policies` header. If the reader is unavailable the original text stays visible. Links, images and values above 16 KiB or 512 pieces also stay literal. Use typed runs for feeds.

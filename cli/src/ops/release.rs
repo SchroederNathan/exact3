@@ -1,6 +1,9 @@
 //! Release distribution, setup, offline symbolication, and exact2 migration CLI handlers
 //! (`LLP 1209.002` D1–D3, `LLP 1209.004` D1–D2, `LLP 1209.008` D1/D4).
 
+#[path = "store.rs"]
+mod store;
+
 use super::check_admit as admit;
 use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
@@ -100,7 +103,7 @@ pub fn setup(request: &Request) -> Outcome {
         targets.insert(name.to_owned(), row);
     }
     Outcome::new(
-        json!({ "host": host.tag(), "check_only": request.flag("check"), "targets": targets }),
+        json!({ "host": host.tag(), "check_only": request.flag("check"), "scope": "host-prerequisites", "targets": targets }),
         lines.join("\n"),
     )
 }
@@ -538,36 +541,243 @@ pub fn build(request: &Request) -> Outcome {
         .lost("No build was started.")
         .expected("`exact build macos --release [--dmg] [--sign-identity <identity>]`")]);
     }
+    if request.string("store-input").is_some() || request.string("expect").is_some() {
+        return store::export(request, platform, profile);
+    }
     if platform == ReleasePlatform::Web {
         return build_web(request, profile, release);
-    }
-    if platform == ReleasePlatform::Ios {
-        return build_ios(request, profile, release);
     }
     if platform == ReleasePlatform::Macos {
         return build_macos(request, profile, release, dmg, sign_identity);
     }
-    let env = detect_host_env(platform);
-    let mode = match plan_host_target(current_target(), platform, env) {
-        Ok(m) => m,
-        Err(e) => {
+    if platform == ReleasePlatform::Windows {
+        return usage("No Windows packager is available in this toolchain.");
+    }
+    build_mobile(request, platform, profile, release)
+}
+
+fn usage(message: impl Into<String>) -> Outcome {
+    Outcome::refused(vec![Diagnostic::new(ids::CLI_UNEXPECTED_ARGUMENT, message)
+        .lost("No build was started.")
+        .fix(Fix::command(
+            "Inspect build options",
+            Applicability::None,
+            ["exact", "help", "build"],
+        ))])
+}
+
+fn build_mobile(
+    request: &Request,
+    platform: ReleasePlatform,
+    profile: DistributionProfile,
+    release: bool,
+) -> Outcome {
+    let ios = platform == ReleasePlatform::Ios;
+    if (ios && profile == DistributionProfile::Play)
+        || (!ios && profile == DistributionProfile::AppStore)
+        || (!release && profile != DistributionProfile::Direct)
+    {
+        return usage("Use app-store for an iOS release, play for an Android release, or direct for development.");
+    }
+    if ios && release && request.string("sdk").is_some_and(|sdk| sdk != "device") {
+        return usage("An iOS release requires --sdk device.");
+    }
+    if !ios
+        && (request.flag("unsigned")
+            || request.flag("allow-unpinned-host-pack")
+            || ["host-pack", "sdk", "bundle-id", "version", "build-number"]
+                .iter()
+                .any(|arg| request.string(arg).is_some()))
+    {
+        return usage("Android plans do not accept Apple SDK, stamp or bundle options.");
+    }
+    if ios && !release {
+        return build_ios(request, profile, false);
+    }
+    if !ios && !request.flag("plan") && !request.cwd.join("app.contract").is_file() {
+        if let Err(e) = plan_host_target(current_target(), platform, detect_host_env(platform)) {
             return host_unavailable(e);
         }
+    }
+    let check = super::check::check_source(request, "app.contract", false, None);
+    if exact_op::Verdict::of(&check.findings, request.flag("strict")) != exact_op::Verdict::Pass {
+        return Outcome::refused(check.findings);
+    }
+    let mut outcome = if ios {
+        build_ios(request, profile, true)
+    } else {
+        if let Err(message) = contract::Manifest::read(&request.cwd) {
+            return source_finding("android", message);
+        }
+        Outcome::new(
+            json!({
+                "target":"android","profile":profile.as_str(),"release":release,
+                "permits_native_code_ota":profile.permits_native_code_ota(),
+                "distributable":false, "privacy_manifest":null, "symbol_archive":null,
+            }),
+            String::new(),
+        )
     };
-    let privacy_manifest: Option<String> = None;
-    let symbol_archive = release.then(|| format!("exact-symbols-{host_str}.tar.zst"));
-    Outcome::new(
+    if !outcome.findings.is_empty() {
+        return outcome;
+    }
+    let (format, missing) = match (platform, profile) {
+        (ReleasePlatform::Ios, DistributionProfile::AppStore) => (
+            "ipa",
+            "Supply a signed device archive with --store-input and --expect.",
+        ),
+        (ReleasePlatform::Ios, _) => (
+            "ipa",
+            "The iOS catalogue link and signed IPA export are unavailable.",
+        ),
+        (_, DistributionProfile::Play) => (
+            "aab",
+            "Supply a Play module with --store-input and --expect.",
+        ),
+        _ => ("apk", "The Android APK packager is unavailable."),
+    };
+    let host = request.host.unwrap();
+    let local_apk = !ios && profile == DistributionProfile::Direct;
+    let mut blockers = Vec::new();
+    if !local_apk {
+        blockers.push(missing.to_owned());
+    } else if !android_builder_root()
+        .join("android/hybrid/build.sh")
+        .is_file()
+    {
+        blockers.push("The Android builder is missing from this toolchain.".to_owned());
+    }
+    let mode = match plan_host_target(current_target(), platform, detect_host_env(platform)) {
+        Ok(mode) => Some(mode),
+        Err(e) => {
+            blockers.push(e.reason);
+            None
+        }
+    };
+    if local_apk && blockers.is_empty() {
+        if !request.flag("plan") {
+            return build_android(request, release, profile, json!(mode)).unwrap_or_else(
+                |message| {
+                    Outcome::refused(vec![Diagnostic::new(
+                        ids::BUILD_PRODUCER_UNAVAILABLE,
+                        message,
+                    )
+                    .lost("No new Android APK was published.")])
+                },
+            );
+        }
+        outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
+        outcome.result["state"] = json!("prepared");
+        outcome.result["format"] = json!("apk");
+        outcome.result["build_mode"] = json!(mode);
+        outcome.result["blockers"] = json!([]);
+        outcome.findings = check.findings;
+        return outcome;
+    }
+    let missing = &blockers[0];
+    if !request.flag("plan") {
+        let mut fix = vec!["exact", "build", host, "--plan", "--json"];
+        if release {
+            fix.extend(["--release", "--profile", profile.as_str()]);
+        }
+        return Outcome::refused(vec![Diagnostic::new(
+            ids::BUILD_PRODUCER_UNAVAILABLE,
+            format!("{missing} Use --plan to check ANDROID_HOME and other prerequisites."),
+        )
+        .lost("No package or symbol archive was produced.")
+        .fix(Fix::command(
+            "Inspect the build plan",
+            Applicability::None,
+            fix,
+        ))]);
+    }
+    outcome.text = format!(
+        "build {host} --plan ({}, {format}): blocked. {}",
+        profile.as_str(),
+        blockers.join(" ")
+    );
+    outcome.result["state"] = json!("blocked");
+    outcome.result["format"] = json!(format);
+    outcome.result["blockers"] = json!(blockers);
+    outcome.result["build_mode"] = json!(mode);
+    outcome.findings = check.findings;
+    outcome
+}
+
+fn android_builder_root() -> PathBuf {
+    std::env::var_os("EXACT_TOOLCHAIN_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+}
+
+fn build_android(
+    request: &Request,
+    release: bool,
+    profile: DistributionProfile,
+    mode: serde_json::Value,
+) -> Result<Outcome, String> {
+    let app = &request.cwd;
+    if !app.join("app.contract").is_file() {
+        return Err("Run exact build android in an app directory with app.contract.".into());
+    }
+    let root = android_builder_root();
+    let builder = root.join("android/hybrid/build.sh");
+    if !builder.is_file() {
+        return Err("This toolchain has no Android builder. Use a source toolchain with android/hybrid/build.sh and the Android SDK.".into());
+    }
+    let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".exact-apk-")
+        .tempdir_in(&out)
+        .map_err(|e| e.to_string())?;
+    let apk = staged.path().join("app.apk");
+    let built = std::process::Command::new("sh")
+        .current_dir(&root)
+        .arg(&builder)
+        .arg(app)
+        .arg("--out")
+        .arg(&apk)
+        .args([
+            "--profile",
+            if release { "release" } else { "host-dev" },
+            "--core",
+        ])
+        .output()
+        .map_err(|e| format!("Cannot start the Android builder: {e}"))?;
+    if !built.status.success() {
+        let diagnostic = String::from_utf8_lossy(&built.stderr);
+        let lines = diagnostic.lines().rev().take(18).collect::<Vec<_>>();
+        return Err(format!(
+            "Android build failed ({}).\n{}",
+            built.status,
+            lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ));
+    }
+    let bytes = std::fs::read(&apk).map_err(|e| format!("No verified Android APK: {e}"))?;
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Err("The Android builder did not return a packaged APK.".into());
+    }
+    let dest = out.join("app.apk");
+    std::fs::rename(&apk, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let mut result = Outcome::new(
         json!({
-            "target": host_str,
-            "release": release,
-            "profile": profile.as_str(),
-            "build_mode": mode,
+            "target": "android", "release": release, "profile": "direct",
+            "build_mode": mode, "bundle": dest, "signing": "local-test",
             "permits_native_code_ota": profile.permits_native_code_ota(),
-            "privacy_manifest": privacy_manifest,
-            "symbol_archive": symbol_archive,
+            "privacy_manifest": null, "symbol_archive": null,
         }),
-        format!("build {host_str} ({}): ok", profile.as_str()),
-    )
+        format!(
+            "Android APK for local testing (test key): {}",
+            dest.display()
+        ),
+    );
+    result.artifacts.push(exact_op::Artifact {
+        path: dest.display().to_string(),
+        revision: exact_toolchain::digest(&bytes),
+        bytes: bytes.len() as u64,
+    });
+    Ok(result)
 }
 
 fn publish_web(options: &exact_static_web::Build, toolchain: &str) -> exact_op::Envelope {
@@ -830,22 +1040,28 @@ fn build_macos(
 
 /// Validate a profile and optional recovery pair. Only an explicit preflight
 /// may pass while this CLI lacks a signed OTA publisher (LLP 1209.002 D2).
-pub fn push(request: &Request) -> Outcome {
+fn policy(request: &Request) -> Outcome {
     let profile_raw = request.string("profile").unwrap_or("app-store");
     let profile = match DistributionProfile::parse(profile_raw) {
         Ok(p) => p,
         Err(refusal) => return profile_refusal(profile_raw, refusal),
     };
-    let mut verdict = "admitted-no-evolution-check";
     if request.path("recovery").is_some() != request.path("candidate").is_some() {
         return Outcome::refused(vec![Diagnostic::new(
             ids::CLI_MISSING_ARGUMENT,
-            "Pass both --recovery and --candidate to check rollback safety.",
+            "Supply both --recovery and --candidate for update admission.",
         )]);
     }
+    let mut verdict = "admitted-no-evolution-check";
     if let (Some(rec_path), Some(cand_path)) = (request.path("recovery"), request.path("candidate"))
     {
-        let read = |p: &std::path::Path| -> Result<EvolutionManifest, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Receipt {
+            State(EvolutionManifest),
+            Native(exact_module_schema::local::Release),
+        }
+        let read = |p: &std::path::Path| -> Result<Receipt, String> {
             let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
             serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", p.display()))
         };
@@ -860,32 +1076,41 @@ pub fn push(request: &Request) -> Outcome {
                     ))]);
             }
         };
-        if let Err(refusal) = check_beta_ota_evolution(&rec, &cand) {
-            let mut out = Outcome::new(
-                json!({
-                    "profile": profile.as_str(),
-                    "admitted": false,
-                    "published": false,
-                    "verdict": format!("{refusal:?}"),
-                }),
-                format!("push refused: {refusal:?}"),
-            );
-            out.findings.push(
-                Diagnostic::new(
-                    ids::PUSH_EVOLUTION_REFUSED,
-                    format!(
-                        "The candidate failed the persisted-state compatibility check: {refusal:?}"
-                    ),
-                )
-                .fix(Fix::command(
-                    "Show OTA check options",
-                    Applicability::None,
-                    ["exact", "help", "push"],
-                )),
-            );
-            return out;
-        }
-        verdict = "rollback-safe";
+        let check = match (rec, cand) {
+            (Receipt::State(a), Receipt::State(b)) => check_beta_ota_evolution(&a, &b)
+                .map(|_| "rollback-safe")
+                .map_err(|e| format!("{e:?}")),
+            (Receipt::Native(linked), Receipt::Native(candidate)) => {
+                linked.check(&candidate).map(|_| "native-surface-contained")
+            }
+            _ => Err("Compare two ExactModules.json records or two evolution manifests.".into()),
+        };
+        verdict = match check {
+            Ok(v) => v,
+            Err(refusal) => {
+                let mut out = Outcome::new(
+                    json!({
+                        "profile": profile.as_str(),
+                        "admitted": false,
+                        "published": false,
+                        "verdict": format!("{refusal}"),
+                    }),
+                    format!("push refused: {refusal}"),
+                );
+                out.findings.push(
+                    Diagnostic::new(
+                        ids::PUSH_EVOLUTION_REFUSED,
+                        format!("The candidate failed the compatibility check: {refusal}"),
+                    )
+                    .fix(Fix::command(
+                        "Show OTA check options",
+                        Applicability::None,
+                        ["exact", "help", "push"],
+                    )),
+                );
+                return out;
+            }
+        };
     }
     if !request.flag("check") {
         return Outcome::refused(vec![Diagnostic::new(
@@ -910,6 +1135,80 @@ pub fn push(request: &Request) -> Outcome {
             profile.as_str()
         ),
     )
+}
+
+/// Compare before signing or stage the signed pair locally (LLP 1209.002.000 D3).
+pub fn push(request: &Request) -> Outcome {
+    let refuse = |message: String| {
+        Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
+            .lost("No update was staged or published.")
+            .fix(Fix::command(
+                "Inspect the check and stage inputs",
+                Applicability::None,
+                ["exact", "help", "push"],
+            ))])
+    };
+    if request.path("bootstrap").is_none()
+        && !request.flag("stage")
+        && request.string("expect").is_none()
+        && request.string("out").is_none()
+    {
+        return policy(request);
+    }
+    if request.string("profile").is_some() {
+        return refuse("Use --profile for a policy check without a bootstrap.".into());
+    }
+    let (Some(bootstrap), Some(recovery), Some(candidate)) = (
+        request.path("bootstrap"),
+        request.path("recovery"),
+        request.path("candidate"),
+    ) else {
+        return refuse(
+            "Supply --bootstrap, --recovery and --candidate for --check or --stage.".into(),
+        );
+    };
+    let stage = match (
+        request.flag("check"),
+        request.flag("stage"),
+        request.string("expect"),
+        request.string("out"),
+    ) {
+        (true, false, None, None) => None,
+        (false, true, Some(digest), Some(out)) if !out.trim().is_empty() => {
+            Some((digest, request.cwd.join(out)))
+        }
+        _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
+    };
+    match exact_delivery::prepare::compare(&bootstrap, &recovery, &candidate, stage) {
+        Ok(receipt) => {
+            let state = if receipt.release.is_some() {
+                "staged"
+            } else {
+                "checked"
+            };
+            let text=format!("{state} {} against recovery {} with supplied bootstrap {} (provenance unverified). Comparison {}",receipt.target,receipt.recovery.sequence,receipt.bootstrap_sha256,receipt.comparison);
+            Outcome {
+                result: json!({
+                    "state":state,"target":receipt.target,"bootstrap_sha256":receipt.bootstrap_sha256,
+                    "bootstrap_provenance":"unverified","recovery":receipt.recovery,"release":receipt.release,
+                    "manifest_sha256":receipt.manifest_sha256,"manifest_bytes":receipt.manifest_bytes,
+                    "comparison":receipt.comparison
+                }),
+                text,
+                artifacts: receipt
+                    .files
+                    .into_iter()
+                    .map(|(path, blob)| exact_op::Artifact {
+                        path: path.display().to_string(),
+                        bytes: blob.bytes,
+                        revision: exact_delivery::encode_hex(blob.sha256),
+                    })
+                    .collect(),
+                ..Outcome::default()
+            }
+        }
+        Err(e) => refuse(format!("Update comparison refused: {e}")),
+    }
 }
 
 /// `exact symbolicate <fault-json> --symbols <archive-json>`: resolves release fault envelopes

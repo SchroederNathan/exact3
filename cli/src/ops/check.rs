@@ -95,9 +95,25 @@ pub fn run(request: &Request) -> Outcome {
         .string("stdin-as")
         .or(request.target.as_deref())
         .unwrap_or("app.contract");
+    check_source(
+        request,
+        target,
+        request.flag("stdin"),
+        request.flag("overlays-stdin").then_some(session),
+    )
+}
+
+pub(super) fn check_source(
+    request: &Request,
+    target: &str,
+    stdin: bool,
+    overlays: Option<contract::CompileSession>,
+) -> Outcome {
+    let has_overlays = overlays.is_some();
+    let mut session = overlays.unwrap_or_else(contract::CompileSession::new);
     let path = request.cwd.join(target);
 
-    let mut report = if request.flag("overlays-stdin") {
+    let mut report = if has_overlays {
         let source = session
             .contract_overlay(&path)
             .map(str::to_owned)
@@ -106,7 +122,7 @@ pub fn run(request: &Request) -> Outcome {
             Some(text) => session.check_path_source(&path, &text),
             None => contract::check_path(&path),
         }
-    } else if request.flag("stdin") {
+    } else if stdin {
         let buf = match read_bounded_stdin(std::io::stdin(), MAX_CHECK_STDIN_BYTES) {
             Ok(s) => s,
             Err(e) => {
@@ -240,8 +256,10 @@ pub fn run(request: &Request) -> Outcome {
         target_findings = exact_static_web::check_session(&path, &mut session);
     }
     for mut diagnostic in target_findings {
-        error_count += 1;
-        overall_ok = false;
+        if diagnostic.severity == exact_diag::Severity::Error {
+            error_count += 1;
+            overall_ok = false;
+        }
         if let Some(range) = &mut diagnostic.range {
             if !range.file.starts_with("exact:") {
                 let file = path.parent().unwrap_or(&request.cwd).join(&range.file);
@@ -360,11 +378,7 @@ pub fn run(request: &Request) -> Outcome {
                 exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
             {
                 for r in refusals {
-                    let sites = r
-                        .nodes
-                        .into_iter()
-                        .map(exact_core_plan::AdmissionSite::Node)
-                        .collect();
+                    let sites = r.sites();
                     refuse(r.message, r.key, r.guidance, sites);
                 }
             }
