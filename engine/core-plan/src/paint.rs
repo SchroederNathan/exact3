@@ -5,7 +5,7 @@
 use crate::vocab::no_std_prelude::*;
 use crate::{Declaration, StyleLink};
 use alloc::collections::{BTreeMap, BTreeMap as HashMap};
-use exact_core::table_work::TableWork;
+use exact_core::CoreSession;
 use exact_plan::{BindingKind, Plan};
 
 pub use crate::paint_field::PaintField;
@@ -20,13 +20,47 @@ pub enum PaintValue {
     Current,
     Pair([u32; 2]),
     Origin([u32; 2], u8),
+    Rotation([u32; 3], u32),
     Fit(u32),
     Index(Option<i32>),
     Opacity(u32),
     Role(u8),
     Points(u32),
     Em(u32),
+    Rem(u32),
     Percent(u32),
+}
+
+pub const IDENTITY_ROTATION: ([f32; 3], f32) = ([0., 0., 1.], 0.);
+
+/// A zero angle establishes a stacking context (CSS Transforms 2).
+/// A value of `none` removes that context and resets the gesture angle.
+#[derive(Clone, Copy)]
+pub enum Rotation {
+    Clear,
+    Axis([f32; 3], f32),
+}
+
+impl Rotation {
+    pub fn transform(self) -> ([f32; 3], f32) {
+        match self {
+            Self::Clear => IDENTITY_ROTATION,
+            Self::Axis(axis, angle) => (axis, angle),
+        }
+    }
+}
+
+pub fn rotates(b: &exact_plan::BindingsRow) -> bool {
+    use crate::vocab::StyleId;
+    b.kind == BindingKind::Style
+        && (b.id == StyleId::Rotate as u16 || b.id == StyleId::RotateAxis as u16)
+}
+
+pub fn rotation(value: &exact_plan::Value) -> Option<([f32; 3], f32)> {
+    match value {
+        exact_plan::Value::Number(n) if (*n as f32).is_finite() => Some(([0., 0., 1.], *n as f32)),
+        _ => exact_schema::rotation::parse(value.as_str()?),
+    }
 }
 
 #[path = "shadows.rs"]
@@ -105,6 +139,7 @@ pub struct PaintInputs<'a> {
     pub translate_percent: Option<[f32; 2]>,
     pub translate_z: Option<f32>,
     pub scale: Option<f32>,
+    pub rotation: Option<Rotation>,
     /// An authored none cancels playback without discarding the latest pose.
     pub skip_transition: [bool; 2],
     /// Position of the authored pivot relative to the centre of the mounted box.
@@ -142,10 +177,11 @@ impl PaintInputs<'_> {
 
 #[derive(Clone, Copy)]
 struct Basis<'a> {
+    core: &'a CoreSession,
     size: [f32; 2],
     row: &'a exact_core::scene_delta::TextNode,
 }
-type Apply = fn(&mut PaintInputs, [u32; 2], usize, Basis);
+type Apply = fn(&mut PaintInputs, [u32; 2], [u32; 2], Basis);
 
 /// A product's typed literal and its selected reader.
 #[derive(Clone, Copy, Debug)]
@@ -162,38 +198,88 @@ impl PartialEq for PaintOp {
 }
 impl Eq for PaintOp {}
 
-fn background(out: &mut PaintInputs, pair: [u32; 2], _: usize, _: Basis) {
+fn background(out: &mut PaintInputs, pair: [u32; 2], _: [u32; 2], _: Basis) {
     out.background = pair;
 }
-fn border(out: &mut PaintInputs, pair: [u32; 2], side: usize, _: Basis) {
-    out.borders[side] = Some(pair);
+fn border(out: &mut PaintInputs, pair: [u32; 2], [side, _]: [u32; 2], _: Basis) {
+    out.borders[side as usize] = Some(pair);
 }
-fn border_current(out: &mut PaintInputs, _: [u32; 2], side: usize, _: Basis) {
-    out.borders[side] = None;
-    out.roles[side + 1] = 0;
+fn border_current(out: &mut PaintInputs, _: [u32; 2], [side, _]: [u32; 2], _: Basis) {
+    out.borders[side as usize] = None;
+    out.roles[side as usize + 1] = 0;
 }
-fn colour_role(out: &mut PaintInputs, data: [u32; 2], slot: usize, _: Basis) {
-    out.roles[slot] = data[0] as u8;
+fn colour_role(out: &mut PaintInputs, data: [u32; 2], [slot, _]: [u32; 2], _: Basis) {
+    out.roles[slot as usize] = data[0] as u8;
 }
-fn object_fit(out: &mut PaintInputs, data: [u32; 2], _: usize, _: Basis) {
+fn object_fit(out: &mut PaintInputs, data: [u32; 2], _: [u32; 2], _: Basis) {
     out.object_fit = data[0];
 }
-fn tint_pair(out: &mut PaintInputs, pair: [u32; 2], _: usize, _: Basis) {
+fn tint_pair(out: &mut PaintInputs, pair: [u32; 2], _: [u32; 2], _: Basis) {
     out.tint = Some(Tint::Pair(pair));
 }
-fn corner_points(out: &mut PaintInputs, bits: [u32; 2], i: usize, _: Basis) {
-    out.corners[i] = [f32::from_bits(bits[0]); 2];
+fn corner_points(out: &mut PaintInputs, bits: [u32; 2], [i, _]: [u32; 2], _: Basis) {
+    out.corners[i as usize] = [f32::from_bits(bits[0]); 2];
 }
-fn corner_em(out: &mut PaintInputs, bits: [u32; 2], i: usize, basis: Basis) {
+fn corner_em(out: &mut PaintInputs, bits: [u32; 2], [i, _]: [u32; 2], basis: Basis) {
     let font = basis.row.layout.map_or(16., |l| l.text.size(l.font_size));
-    out.corners[i] = [font * f32::from_bits(bits[0]); 2];
+    out.corners[i as usize] = [font * f32::from_bits(bits[0]); 2];
 }
-fn corner_percent(out: &mut PaintInputs, bits: [u32; 2], i: usize, basis: Basis) {
-    out.corners[i] = basis.size.map(|v| {
+fn corner_rem(out: &mut PaintInputs, bits: [u32; 2], [i, _]: [u32; 2], basis: Basis) {
+    out.corners[i as usize] = [basis.core.body_font().points() * f32::from_bits(bits[0]); 2];
+}
+fn corner_percent(out: &mut PaintInputs, bits: [u32; 2], [i, _]: [u32; 2], basis: Basis) {
+    out.corners[i as usize] = basis.size.map(|v| {
         (f64::from(v) * f64::from(f32::from_bits(bits[0])) / 100.).min(f64::from(f32::MAX)) as f32
     });
 }
+// A scalar constructor pairs its representation with the one field writer
+// selected by the product. Decoding happens without a property switch.
+macro_rules! scalar {
+    ($name:ident, $field:ident, $value:ident, $decode:expr) => {
+        pub fn $name(bits: u32) -> Self {
+            Self::new(
+                PaintField::$field,
+                PaintValue::$value(bits),
+                |out, [bits, _], _, _| {
+                    out.$name = ($decode)(bits);
+                },
+            )
+        }
+    };
+}
+
+fn optional_float(bits: u32) -> Option<f32> {
+    Some(f32::from_bits(bits))
+}
+
 impl PaintOp {
+    fn new(field: PaintField, value: PaintValue, apply: Apply) -> Self {
+        Self {
+            field,
+            value,
+            apply,
+        }
+    }
+
+    scalar!(opacity, Opacity, Opacity, optional_float);
+    scalar!(translate_z, TranslateZ, Points, optional_float);
+    scalar!(foreground_blur, ForegroundBlur, Points, optional_float);
+    scalar!(scale, Scale, Points, optional_float);
+    scalar!(press_opacity, PressOpacity, Opacity, optional_float);
+    scalar!(press_opacity_to, PressOpacityTo, Opacity, optional_float);
+    scalar!(press_scale, PressScale, Points, optional_float);
+
+    scalar!(
+        symbol_rendering,
+        SymbolRendering,
+        Fit,
+        core::convert::identity
+    );
+    scalar!(press_haptic, PressHaptic, Fit, core::convert::identity);
+    scalar!(scroll_edge_effect, ScrollEdgeEffect, Fit, |n| n as u16);
+    scalar!(scroll_edge_hidden, ScrollEdgeHidden, Fit, |n| n as u8);
+    scalar!(color_scheme, ColorScheme, Fit, |n| Some(n as u8));
+
     pub fn z_index(value: Option<i32>) -> Self {
         Self {
             field: PaintField::ZIndex,
@@ -203,42 +289,28 @@ impl PaintOp {
     }
 
     #[cfg(any(not(exact_core_product), exact_vectors))]
-    pub fn vector_metric(index: usize, bits: u32) -> Self {
+    pub fn vector_metric(index: u8, bits: u32) -> Self {
         Self {
             field: PaintField::VectorMetric(index),
             value: PaintValue::Points(bits),
-            apply: |out, [bits, _], i, _| out.vector_metrics[i] = f32::from_bits(bits),
-        }
-    }
-
-    pub fn opacity(bits: u32) -> Self {
-        Self {
-            field: PaintField::Opacity,
-            value: PaintValue::Opacity(bits),
-            apply: |out, [bits, _], _, _| out.opacity = Some(f32::from_bits(bits)),
+            apply: |out, [bits, _], [i, _], _| {
+                out.vector_metrics[i as usize] = f32::from_bits(bits)
+            },
         }
     }
 
     pub fn background(pair: [u32; 2]) -> Self {
-        Self {
-            field: PaintField::Background,
-            value: PaintValue::Pair(pair),
-            apply: background,
-        }
+        Self::new(PaintField::Background, PaintValue::Pair(pair), background)
     }
-    pub fn border(side: usize, pair: [u32; 2]) -> Self {
-        Self {
-            field: PaintField::Border(side),
-            value: PaintValue::Pair(pair),
-            apply: border,
-        }
+    pub fn border(side: u8, pair: [u32; 2]) -> Self {
+        Self::new(PaintField::Border(side), PaintValue::Pair(pair), border)
     }
-    pub fn border_current(side: usize) -> Self {
-        Self {
-            field: PaintField::Border(side),
-            value: PaintValue::Current,
-            apply: border_current,
-        }
+    pub fn border_current(side: u8) -> Self {
+        Self::new(
+            PaintField::Border(side),
+            PaintValue::Current,
+            border_current,
+        )
     }
     pub fn fill(color: VectorColor) -> Self {
         let (value, apply): (PaintValue, Apply) = match color {
@@ -255,11 +327,7 @@ impl PaintOp {
                 p.fill = Some(VectorColor::Role(v[0] as u8))
             }),
         };
-        Self {
-            field: PaintField::Fill,
-            value,
-            apply,
-        }
+        Self::new(PaintField::Fill, value, apply)
     }
     pub fn stroke(color: VectorColor) -> Self {
         let (value, apply): (PaintValue, Apply) = match color {
@@ -276,18 +344,10 @@ impl PaintOp {
                 p.stroke = Some(VectorColor::Role(v[0] as u8))
             }),
         };
-        Self {
-            field: PaintField::Stroke,
-            value,
-            apply,
-        }
+        Self::new(PaintField::Stroke, value, apply)
     }
     pub fn role(field: PaintField, role: u8) -> Self {
-        Self {
-            field,
-            value: PaintValue::Role(role),
-            apply: colour_role,
-        }
+        Self::new(field, PaintValue::Role(role), colour_role)
     }
     pub fn tint(tint: Tint) -> Self {
         let (value, apply): (PaintValue, Apply) = match tint {
@@ -299,46 +359,26 @@ impl PaintOp {
                 p.tint = Some(Tint::Role(v[0] as u8))
             }),
         };
-        Self {
-            field: PaintField::Tint,
-            value,
-            apply,
-        }
-    }
-    pub fn symbol_rendering(code: u32) -> Self {
-        Self {
-            field: PaintField::SymbolRendering,
-            value: PaintValue::Fit(code),
-            apply: |out, [code, _], _, _| out.symbol_rendering = code,
-        }
+        Self::new(PaintField::Tint, value, apply)
     }
     pub fn fit(value: u32) -> Self {
-        Self {
-            field: PaintField::ObjectFit,
-            value: PaintValue::Fit(value),
-            apply: object_fit,
-        }
+        Self::new(PaintField::ObjectFit, PaintValue::Fit(value), object_fit)
     }
-    pub fn points(corner: usize, n: u32) -> Self {
-        Self {
-            field: PaintField::Corner(corner),
-            value: PaintValue::Points(n),
-            apply: corner_points,
-        }
+    fn corner(i: u8, value: PaintValue, apply: Apply) -> Self {
+        Self::new(PaintField::Corner(i), value, apply)
     }
-    pub fn em(corner: usize, n: u32) -> Self {
-        Self {
-            field: PaintField::Corner(corner),
-            value: PaintValue::Em(n),
-            apply: corner_em,
-        }
+    pub fn points(i: u8, n: u32) -> Self {
+        Self::corner(i, PaintValue::Points(n), corner_points)
     }
-    pub fn percent(corner: usize, n: u32) -> Self {
-        Self {
-            field: PaintField::Corner(corner),
-            value: PaintValue::Percent(n),
-            apply: corner_percent,
-        }
+    pub fn em(i: u8, n: u32) -> Self {
+        Self::corner(i, PaintValue::Em(n), corner_em)
+    }
+    pub fn rem(i: u8, n: f32) -> Option<Self> {
+        let valid = n >= 0. && (n * exact_core::style_ir::range::FONT_SIZE_END).is_finite();
+        valid.then(|| Self::corner(i, PaintValue::Rem(n.to_bits()), corner_rem))
+    }
+    pub fn percent(i: u8, n: u32) -> Self {
+        Self::corner(i, PaintValue::Percent(n), corner_percent)
     }
     pub fn translate(pair: [u32; 2]) -> Self {
         Self {
@@ -358,18 +398,30 @@ impl PaintOp {
             },
         }
     }
-    pub fn translate_z(bits: u32) -> Self {
+    pub fn clear_rotation() -> Self {
         Self {
-            field: PaintField::TranslateZ,
-            value: PaintValue::Points(bits),
-            apply: |out, [bits, _], _, _| out.translate_z = Some(f32::from_bits(bits)),
+            field: PaintField::Rotate,
+            value: PaintValue::None,
+            apply: |out, _, _, _| out.rotation = Some(Rotation::Clear),
+        }
+    }
+    pub fn rotation(axis: [u32; 3], degrees: u32) -> Self {
+        Self {
+            field: PaintField::Rotate,
+            value: PaintValue::Rotation(axis, degrees),
+            apply: |out, [x, y], [z, angle], _| {
+                out.rotation = Some(Rotation::Axis(
+                    [x, y, z].map(f32::from_bits),
+                    f32::from_bits(angle),
+                ));
+            },
         }
     }
     pub fn transform_origin(bits: [u32; 2], percent: u8) -> Self {
         Self {
             field: PaintField::TransformOrigin,
             value: PaintValue::Origin(bits, percent),
-            apply: |out, bits, percent, basis| {
+            apply: |out, bits, [percent, _], basis| {
                 out.scale_origin = Some(core::array::from_fn(|i| {
                     let size = basis.size[i];
                     let value = f32::from_bits(bits[i]);
@@ -390,34 +442,6 @@ impl PaintOp {
             apply: |out, [layout, _], _, _| out.skip_transition[usize::from(layout != 0)] = true,
         }
     }
-    pub fn foreground_blur(bits: u32) -> Self {
-        Self {
-            field: PaintField::ForegroundBlur,
-            value: PaintValue::Points(bits),
-            apply: |out, [bits, _], _, _| out.foreground_blur = Some(f32::from_bits(bits)),
-        }
-    }
-    pub fn press_haptic(cue: u32) -> Self {
-        Self {
-            field: PaintField::PressHaptic,
-            value: PaintValue::Fit(cue),
-            apply: |out, [cue, _], _, _| out.press_haptic = cue,
-        }
-    }
-    pub fn scale(bits: u32) -> Self {
-        Self {
-            field: PaintField::Scale,
-            value: PaintValue::Points(bits),
-            apply: |out, [bits, _], _, _| out.scale = Some(f32::from_bits(bits)),
-        }
-    }
-    pub fn color_scheme(code: u32) -> Self {
-        Self {
-            field: PaintField::ColorScheme,
-            value: PaintValue::Fit(code),
-            apply: |out, [code, _], _, _| out.color_scheme = Some(code as u8),
-        }
-    }
     pub fn accent_color(accent: ScopeColor) -> Self {
         let (value, apply): (PaintValue, Apply) = match accent {
             ScopeColor::Auto => (PaintValue::None, |p, _, _, _| {
@@ -430,11 +454,7 @@ impl PaintOp {
                 p.accent_color = Some(ScopeColor::Pair(pair));
             }),
         };
-        Self {
-            field: PaintField::AccentColor,
-            value,
-            apply,
-        }
+        Self::new(PaintField::AccentColor, value, apply)
     }
     pub fn caret_color(pair: Option<[u32; 2]>) -> Self {
         Self {
@@ -454,41 +474,6 @@ impl PaintOp {
             apply: |out, pair, _, _| out.glass_tint = Some(pair),
         }
     }
-    pub fn scroll_edge_effect(code: u32) -> Self {
-        Self {
-            field: PaintField::ScrollEdgeEffect,
-            value: PaintValue::Fit(code),
-            apply: |out, [code, _], _, _| out.scroll_edge_effect = code as u16,
-        }
-    }
-    pub fn scroll_edge_hidden(code: u32) -> Self {
-        Self {
-            field: PaintField::ScrollEdgeHidden,
-            value: PaintValue::Fit(code),
-            apply: |out, [code, _], _, _| out.scroll_edge_hidden = code as u8,
-        }
-    }
-    pub fn press_opacity(bits: u32) -> Self {
-        Self {
-            field: PaintField::PressOpacity,
-            value: PaintValue::Opacity(bits),
-            apply: |out, [bits, _], _, _| out.press_opacity = Some(f32::from_bits(bits)),
-        }
-    }
-    pub fn press_opacity_to(bits: u32) -> Self {
-        Self {
-            field: PaintField::PressOpacityTo,
-            value: PaintValue::Opacity(bits),
-            apply: |out, [bits, _], _, _| out.press_opacity_to = Some(f32::from_bits(bits)),
-        }
-    }
-    pub fn press_scale(bits: u32) -> Self {
-        Self {
-            field: PaintField::PressScale,
-            value: PaintValue::Points(bits),
-            apply: |out, [bits, _], _, _| out.press_scale = Some(f32::from_bits(bits)),
-        }
-    }
     pub fn press_background_color(pair: [u32; 2]) -> Self {
         Self {
             field: PaintField::PressBackgroundColor,
@@ -500,6 +485,7 @@ impl PaintOp {
 
 enum Op {
     Scalar(Scalar),
+    RootScalar(Scalar),
     Shadows(ShadowList),
     Gradient(Option<Gradient>),
     Palette(Palette),
@@ -510,8 +496,8 @@ enum Op {
 #[derive(Clone, Copy)]
 struct Scalar {
     apply: Apply,
-    index: usize,
     value: [u32; 2],
+    detail: [u32; 2],
 }
 
 enum Source {
@@ -551,7 +537,7 @@ impl Op {
     fn from(declaration: Declaration) -> Option<Self> {
         match declaration {
             Declaration::Paint(op) => {
-                let mut index = match op.field {
+                let mut detail = match op.field {
                     PaintField::Background
                     | PaintField::ObjectFit
                     | PaintField::SymbolRendering
@@ -566,6 +552,7 @@ impl Op {
                     | PaintField::ForegroundBlur
                     | PaintField::PressHaptic
                     | PaintField::Scale
+                    | PaintField::Rotate
                     | PaintField::Transition
                     | PaintField::TransformOrigin
                     | PaintField::ColorScheme
@@ -577,35 +564,45 @@ impl Op {
                     | PaintField::PressOpacityTo
                     | PaintField::PressScale
                     | PaintField::PressBackgroundColor
-                    | PaintField::ScrollEdgeHidden => 0,
+                    | PaintField::ScrollEdgeHidden => [0; 2],
                     #[cfg(any(not(exact_core_product), exact_vectors))]
-                    PaintField::VectorMetric(i) if i < 3 => i,
-                    PaintField::Border(i) | PaintField::Corner(i) if i < 4 => i,
+                    PaintField::VectorMetric(i) if i < 3 => [u32::from(i), 0],
+                    PaintField::Border(i) | PaintField::Corner(i) if i < 4 => [u32::from(i), 0],
                     _ => return None,
                 };
                 let value = match op.value {
                     PaintValue::None | PaintValue::Current => [0; 2],
                     PaintValue::Pair(pair) => pair,
+                    PaintValue::Rotation([x, y, z], degrees) => {
+                        detail = [z, degrees];
+                        [x, y]
+                    }
                     PaintValue::Origin(pair, percent) => {
-                        index = percent.into();
+                        detail[0] = percent.into();
                         pair
                     }
                     PaintValue::Role(id) => {
-                        index += usize::from(matches!(op.field, PaintField::Border(_)));
+                        detail[0] += u32::from(matches!(op.field, PaintField::Border(_)));
                         [id.into(), 0]
                     }
                     PaintValue::Index(z) => [z.unwrap_or_default() as u32, z.is_some().into()],
                     PaintValue::Opacity(n)
                     | PaintValue::Fit(n)
                     | PaintValue::Em(n)
+                    | PaintValue::Rem(n)
                     | PaintValue::Points(n)
                     | PaintValue::Percent(n) => [n, 0],
                 };
-                Some(Self::Scalar(Scalar {
+                let scalar = Scalar {
                     apply: op.apply,
-                    index,
                     value,
-                }))
+                    detail,
+                };
+                Some(if matches!(op.value, PaintValue::Rem(_)) {
+                    Self::RootScalar(scalar)
+                } else {
+                    Self::Scalar(scalar)
+                })
             }
             Declaration::Palette(p) => Some(Self::Palette(p)),
             Declaration::Gradient(g) => Some(Self::Gradient(g)),
@@ -615,7 +612,7 @@ impl Op {
             Declaration::EmptyShadow | Declaration::Clear => Some(Self::Empty),
             Declaration::PlaceholderColour(pair) => Some(Self::Scalar(Scalar {
                 apply: |out, pair, _, _| out.placeholder = Some(pair),
-                index: 0,
+                detail: [0; 2],
                 value: pair,
             })),
             _ => None,
@@ -690,6 +687,7 @@ impl DynamicPaint {
 }
 
 pub struct PaintRows {
+    pub(crate) link_body: Option<fn(&PaintRows, &mut CoreSession, &[exact_plan::NodesId])>,
     /// A clear bit proves that the declaration has no paint. Collisions use the map.
     declarations: u64,
     entries: HashMap<u32, Box<[Source]>>,
@@ -700,7 +698,7 @@ pub struct PaintRows {
         u32,
         &exact_core::scene_delta::TextNode,
         [f32; 2],
-        &TableWork,
+        &CoreSession,
     ) -> Option<PaintInputs<'a>>,
 }
 impl PaintRows {
@@ -858,6 +856,11 @@ pub type MetricLink = fn(
 pub struct PaintUnit {
     pub prepare:
         fn(&Plan, StyleLink, Option<MetricLink>, Option<crate::StyleColumn>) -> Option<PaintRows>,
+    #[cfg(not(exact_core_no_std))]
+    pub(crate) rotation: Option<&'static crate::presentation::RotationChecks>,
+    #[cfg(not(exact_core_no_std))]
+    pub(crate) scale_origin:
+        Option<fn(&Plan, &exact_plan::NodesRow, &exact_plan::BindingsRow) -> bool>,
     pub(crate) bind: Option<crate::computed::Bind>,
 }
 pub const FIXED: PaintUnit = fixed_with::<0>();
@@ -867,6 +870,10 @@ pub const BOUND: PaintUnit = bound_with::<0>();
 pub const fn fixed_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<false, false, ROWS>,
+        #[cfg(not(exact_core_no_std))]
+        rotation: None,
+        #[cfg(not(exact_core_no_std))]
+        scale_origin: None,
         bind: None,
     }
 }
@@ -875,6 +882,7 @@ pub const fn bound_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<true, false, ROWS>,
         bind: Some(bind::<ROWS>),
+        ..FIXED
     }
 }
 /// [`BOUND`] with open dynamic paint parsing for the dynamic loader.
@@ -882,6 +890,7 @@ pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<true, true, ROWS>,
         bind: Some(bind_dynamic::<ROWS>),
+        ..FIXED
     }
 }
 
@@ -894,11 +903,13 @@ fn read<'a, const BOUND: bool>(
     declaration: u32,
     row: &exact_core::scene_delta::TextNode,
     size: [f32; 2],
-    work: &TableWork,
+    core: &CoreSession,
 ) -> Option<PaintInputs<'a>> {
     if rows.declarations & declaration_bit(declaration) == 0 {
         return None;
     }
+    let work = core.table_work();
+    let basis = Basis { core, size, row };
     work.count(|c| c.entries_compared += 1);
     let entries = rows.entries.get(&declaration)?;
     let mut out = PaintInputs::default();
@@ -937,10 +948,10 @@ fn read<'a, const BOUND: bool>(
                 };
                 let ops = dynamic.ops.borrow();
                 match ops.get(i as usize) {
-                    Some(Op::Scalar(op)) => {
+                    Some(Op::Scalar(op) | Op::RootScalar(op)) => {
                         let op = *op;
                         drop(ops);
-                        (op.apply)(&mut out, op.value, op.index, Basis { size, row });
+                        (op.apply)(&mut out, op.value, op.detail, basis);
                     }
                     Some(Op::Palette(p)) => out.symbol_palette = Some(p.clone()),
                     Some(Op::Gradient(g)) => out.gradient = g.clone(),
@@ -1005,7 +1016,7 @@ fn read<'a, const BOUND: bool>(
             }
         };
         match op {
-            Op::Scalar(op) => (op.apply)(&mut out, op.value, op.index, Basis { size, row }),
+            Op::Scalar(op) | Op::RootScalar(op) => (op.apply)(&mut out, op.value, op.detail, basis),
             Op::Palette(p) => out.symbol_palette = Some(p.clone()),
             Op::Gradient(g) => out.gradient = g.clone(),
             Op::Shadows(s) => (s.read)(s, &mut out),
@@ -1044,6 +1055,44 @@ impl Regional {
     }
 }
 impl PaintRows {
+    pub(crate) fn reads_body(&self, id: u32) -> bool {
+        let reads = |op: &Op| matches!(op, Op::RootScalar(_));
+        self.entries.get(&id).is_some_and(|sources| {
+            sources.iter().any(|source| match source {
+                Source::Fixed(op) => reads(op),
+                Source::Choice(_, ops) => ops.iter().any(reads),
+                Source::Regional { ops, .. } => self
+                    .regional
+                    .as_ref()
+                    .is_some_and(|r| r.ops[ops.clone()].iter().any(reads)),
+                Source::Dynamic { ordinal } => crate::vocab::StyleId::from_bit(u32::from(*ordinal))
+                    .is_some_and(|id| matches!(field(id.name()), Some(PaintField::Corner(_)))),
+                Source::InlineTranslate { .. } => false,
+            })
+        })
+    }
+    fn link_body_paint(&self, core: &mut CoreSession, order: &[exact_plan::NodesId]) {
+        let declarations: alloc::collections::BTreeSet<_> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|&id| self.reads_body(id))
+            .collect();
+        if declarations.is_empty() {
+            core.clear_body_paint();
+            return;
+        }
+        let slots: alloc::collections::BTreeSet<_> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| declarations.contains(&id.0))
+            .map(|(i, _)| i as u32)
+            .collect();
+        core.link_body_paint(move |slot, declaration| match declaration {
+            Some(id) => declarations.contains(&id),
+            None => slots.contains(&slot),
+        });
+    }
     pub(crate) fn has_regional(&self) -> bool {
         self.regional.is_some() || self.dynamic.is_some()
     }
@@ -1319,6 +1368,11 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         }
     }
     (!rows.is_empty()).then(|| PaintRows {
+        link_body: if ROWS & crate::ROOT_FONT != 0 {
+            Some(PaintRows::link_body_paint)
+        } else {
+            None
+        },
         declarations: rows.keys().fold(0, |bits, &id| bits | declaration_bit(id)),
         entries: rows,
         regional,
@@ -1358,6 +1412,6 @@ impl<'a> Reader<'a> {
         size: [f32; 2],
     ) -> Option<PaintInputs<'a>> {
         let paint = self.paint?;
-        (paint.read)(paint, declaration, row, size, self.core.table_work())
+        (paint.read)(paint, declaration, row, size, self.core)
     }
 }

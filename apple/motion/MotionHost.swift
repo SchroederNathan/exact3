@@ -8,6 +8,14 @@ import UIKit
 private let pressDuration: CFTimeInterval = 0.12
 private let maxGhostPixels: CGFloat = 2048.0
 
+@inline(__always)
+private func pressShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+
+@inline(__always)
+private func drawExitShadows<T: UIView>(
+  _: T, over _: CALayer?, from _: CALayer?, bounds _: CGRect, in _: CGContext
+) -> Bool { false }
+
 /// Opt-in native iOS tactile press feedback (`Table::PressFeedback`, `LLP 1061` D1/D7) and
 /// Core Animation CSS keyframe / exit animation presenter (`Table::KeyframeAnim`, `LLP 1055` D5,
 /// `LLP 1063`). Session-scoped via associated object on `SessionView` (`P12`), `0 B` on apps
@@ -146,7 +154,9 @@ final class MotionHost: NSObject {
     for row in revision.transforms {
       ids.insert(row.node)
     }
-    for r in revision.removals where r.table == SceneTable.transform.rawValue {
+    // A gesture can give up a rotated pose without a replacement box row.
+    for r in revision.removals
+    where r.table == SceneTable.transform.rawValue || r.table == SceneTable.gesture.rawValue {
       ids.insert(UInt32(truncatingIfNeeded: r.key))
     }
     guard !ids.isEmpty else { return }
@@ -155,7 +165,7 @@ final class MotionHost: NSObject {
       if var anim = animStates[id] {
         let hadTransform = anim.committedPose.hasTransform
         let size = targetBoundsSize(for: id, view: session.views[id], on: session)
-        let rest = restingTransform(for: id, size: size, on: session)
+        let rest = authoredTransform(for: id, size: size, on: session)
         updateRestingTransform(rest, in: &anim)
         animStates[id] = anim
         if anim.committedPose.hasTransform {
@@ -170,8 +180,16 @@ final class MotionHost: NSObject {
           CATransaction.commit()
         }
       }
-      if let press = pressStates[id], press.isPressed {
+      guard let press = pressStates[id] else { continue }
+      if press.isPressed {
         applyPressVisual(id, row: press.row, pressed: true, animated: false, on: session)
+      } else if let layer = press.control?.layer {
+        if press.row.flags & MotionPressFlag.hasScale != 0 {
+          cancelStalePressTransform(id, layer: layer, target: layer.transform, on: session)
+        }
+        if press.row.flags & MotionPressFlag.hasOpacity != 0 {
+          cancelStalePressOpacity(id, layer: layer, target: layer.opacity, on: session)
+        }
       }
     }
   }
@@ -243,8 +261,9 @@ final class MotionHost: NSObject {
     if maxEnd <= 0 { return }
 
     let bounds = sourceLayer.bounds
-    let liveTransform = sourceLayer.presentation()?.transform ?? sourceLayer.transform
-    let liveOpacity = sourceLayer.presentation()?.opacity ?? sourceLayer.opacity
+    let presented = sourceLayer.presentation()
+    let liveTransform = presented?.transform ?? sourceLayer.transform
+    let liveOpacity = presented?.opacity ?? sourceLayer.opacity
     let exitHasBg = state.exitSpecs.contains { spec in
       spec.stops.contains { $0.background != nil }
     }
@@ -285,12 +304,14 @@ final class MotionHost: NSObject {
       format.opaque = false
       let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
       let image = renderer.image { ctx in
-        if let paintLayer {
-          paintLayer.render(in: ctx.cgContext)
+        if let view, liveOpacity == 1, savedViewOp == 1, !exitHasBg,
+          drawExitShadows(
+            view, over: paintLayer, from: presented, bounds: bounds, in: ctx.cgContext)
+        {
+          return
         }
-        if let view {
-          view.layer.render(in: ctx.cgContext)
-        }
+        paintLayer?.render(in: ctx.cgContext)
+        view?.layer.render(in: ctx.cgContext)
       }
       ghost.contents = image.cgImage
 
@@ -468,6 +489,7 @@ final class MotionHost: NSObject {
     }
     let paintLayer = paintLayerFor(id, on: session)
     removePressAnimations(from: view.layer)
+    clearShadowPress(id, on: session)
     if let paintLayer {
       removePressAnimations(from: paintLayer)
     }
@@ -496,7 +518,36 @@ final class MotionHost: NSObject {
     CATransaction.commit()
   }
 
-  // MARK: - Part A: Tactile Press Feedback
+  func clearShadowPress(_ id: UInt32, on session: SessionView) {
+    for layer in pressShadowLayers(session, id) {
+      layer.removeAnimation(forKey: "exact.press.transform")
+    }
+  }
+
+  func gestureVisual(
+    for id: UInt32, rest: MotionRestTransform, alpha: CGFloat
+  ) -> (CATransform3D, CGFloat)? {
+    let press = pressStates[id]
+    let held = animStates[id]?.committedPose
+    guard press != nil || held?.hasTransform == true || held?.opacity != nil else { return nil }
+    let row = press?.isPressed == true ? press?.row : nil
+    let matrix = makeTransform(for: held ?? MotionPose(), restTransform: rest, press: row)
+    let opacity = pressedAlpha(held?.opacity.map { CGFloat($0) } ?? alpha, row)
+
+    // An explicit press animation masks model updates. Let a moving channel take
+    // over while a stationary one finishes its press curve.
+    if let press, let layer = press.control?.layer, let session {
+      if press.row.flags & MotionPressFlag.hasScale != 0,
+        !CATransform3DEqualToTransform(layer.transform, matrix)
+      {
+        cancelStalePressTransform(id, layer: layer, target: matrix, on: session)
+      }
+      if press.row.flags & MotionPressFlag.hasOpacity != 0, layer.opacity != Float(opacity) {
+        cancelStalePressOpacity(id, layer: layer, target: Float(opacity), on: session)
+      }
+    }
+    return (matrix, opacity)
+  }
 
   private func syncPress(_ id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot,
@@ -524,8 +575,7 @@ final class MotionHost: NSObject {
       }
       state.isPressed = false
     }
-    let interactive = control.map { $0.isEnabled && $0.isUserInteractionEnabled } ?? false
-    if !interactive {
+    guard let control, control.isEnabled, control.isUserInteractionEnabled else {
       let wasPressed = state.isPressed
       state.isPressed = false
       pressStates[id] = state
@@ -547,6 +597,11 @@ final class MotionHost: NSObject {
         }
       }
       applyPressVisual(id, row: row, pressed: true, animated: false, on: session)
+    } else {
+      inheritPressRelease(
+        from: control.layer, to: paintLayerFor(id, on: session),
+        shadows: pressShadowLayers(session, id)
+      )
     }
   }
 
@@ -605,22 +660,18 @@ final class MotionHost: NSObject {
     let dur: CFTimeInterval = (animated && !isReduceMotionEnabled) ? pressDuration : 0
     let timing = CAMediaTimingFunction(name: .easeOut)
     let committed = animStates[id]?.committedPose
+    let gesture =
+      row.flags & MotionPressFlag.hasOpacity != 0 && committed?.opacity == nil
+      ? gestureMotionPose(session, id) : nil
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
 
     if row.flags & MotionPressFlag.hasOpacity != 0 {
-      let restAlpha = committed?.opacity.map { CGFloat($0) } ?? restingAlpha(for: id, on: session)
-      let rawTarget: CGFloat
-      if pressed {
-        rawTarget =
-          (row.flags & MotionPressFlag.opacityAbsolute != 0)
-          ? CGFloat(row.opacity)
-          : (restAlpha * CGFloat(row.opacity))
-      } else {
-        rawTarget = restAlpha
-      }
-      let targetAlpha = min(max(rawTarget, 0), 1)
+      let restAlpha =
+        committed?.opacity.map { CGFloat($0) }
+        ?? gesture?.alpha ?? restingAlpha(for: id, on: session)
+      let targetAlpha = pressedAlpha(restAlpha, pressed ? row : nil)
       let targetFloat = Float(targetAlpha)
       let oldViewOp = view.layer.presentation()?.opacity ?? view.layer.opacity
       view.alpha = targetAlpha
@@ -640,32 +691,23 @@ final class MotionHost: NSObject {
 
     if row.flags & MotionPressFlag.hasScale != 0 {
       let size = targetBoundsSize(for: id, view: view, on: session)
-      let restTransform = restingTransform(for: id, size: size, on: session)
-      let base: CATransform3D
-      if let committed, committed.hasTransform {
-        base = makeTransform(for: committed, restTransform: restTransform)
-      } else {
-        base = baseTransform(for: id, on: session)
-      }
-      let s = CGFloat(row.scale)
-      let target = pressed ? CATransform3DScale(base, s, s, 1) : base
-      let oldViewT = view.layer.presentation()?.transform ?? view.layer.transform
+      let restTransform = gesture?.transform ?? restingTransform(for: id, size: size, on: session)
+      let target = makeTransform(
+        for: committed ?? MotionPose(), restTransform: restTransform, press: pressed ? row : nil)
+      let start = view.layer.presentation()?.transform ?? view.layer.transform
       view.layer.transform = target
-      animatePressProp(
-        on: view.layer, keyPath: "transform", key: "exact.press.transform",
-        from: NSValue(caTransform3D: oldViewT), to: NSValue(caTransform3D: target),
-        duration: dur, timing: timing
-      )
-      if let paintLayer {
-        let oldPaintT = paintLayer.presentation()?.transform ?? paintLayer.transform
-        paintLayer.transform = target
+      paintLayer?.transform = target
+      syncBoxShadowTransformHook(session, id, target)
+      func animate(_ layer: CALayer) {
         animatePressProp(
-          on: paintLayer, keyPath: "transform", key: "exact.press.transform",
-          from: NSValue(caTransform3D: oldPaintT), to: NSValue(caTransform3D: target),
+          on: layer, keyPath: "transform", key: "exact.press.transform",
+          from: NSValue(caTransform3D: start), to: NSValue(caTransform3D: target),
           duration: dur, timing: timing
         )
       }
-      syncBoxShadowTransformHook(session, id, target)
+      animate(view.layer)
+      if let paintLayer { animate(paintLayer) }
+      for layer in pressShadowLayers(session, id) { animate(layer) }
     }
 
     if row.flags & MotionPressFlag.hasBg != 0 {
@@ -695,37 +737,11 @@ final class MotionHost: NSObject {
     CATransaction.commit()
   }
 
-  private func animatePressProp(
-    on layer: CALayer,
-    keyPath: String,
-    key: String,
-    from: Any,
-    to: Any,
-    duration: CFTimeInterval,
-    timing: CAMediaTimingFunction
-  ) {
-    if duration <= 0 {
-      layer.removeAnimation(forKey: key)
-      return
-    }
-    let anim = CABasicAnimation(keyPath: keyPath)
-    anim.fromValue = from
-    anim.toValue = to
-    anim.duration = duration
-    anim.timingFunction = timing
-    layer.add(anim, forKey: key)
-  }
-
-  private func removePressAnimations(from layer: CALayer) {
-    layer.removeAnimation(forKey: "exact.press.opacity")
-    layer.removeAnimation(forKey: "exact.press.transform")
-    layer.removeAnimation(forKey: "exact.press.backgroundColor")
-  }
-
   private func retirePress(_ id: UInt32, departing: Bool, on session: SessionView) {
     guard let old = pressStates.removeValue(forKey: id) else { return }
     old.control?.removeTarget(self, action: nil, for: .allEvents)
     if departing { return }
+    clearShadowPress(id, on: session)
     if let view = session.views[id] {
       removePressAnimations(from: view.layer)
     }
@@ -1040,7 +1056,7 @@ final class MotionHost: NSObject {
     }
     let restEffect = (snapshot.row(id, .effect) as ExactSceneEffect?)?.opacity
     let restBgPair = restingBackgroundPair(for: id, on: session)
-    let resting = restingTransform(for: id, size: size, on: session)
+    let resting = authoredTransform(for: id, size: size, on: session)
 
     flushElapsedEnterSpecs(for: id, on: session)
 
@@ -1443,19 +1459,13 @@ final class MotionHost: NSObject {
 
 extension SessionView {
   func syncMotionApply(_ touched: Set<UInt32>) {
-    guard let snapshot else { return }
-    var needsHost = MotionHost.attached(to: self) != nil
-    if !needsHost {
-      for id in touched {
-        if snapshot.row(id, .pressfeedback) as ExactScenePressFeedback? != nil
-          || snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil
-        {
-          needsHost = true
-          break
-        }
-      }
-    }
-    guard needsHost else { return }
+    guard let snapshot,
+      MotionHost.attached(to: self) != nil
+        || touched.contains(where: { id in
+          snapshot.row(id, .pressfeedback) as ExactScenePressFeedback? != nil
+            || snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil
+        })
+    else { return }
     MotionHost.ensure(on: self).syncTouched(touched, on: self)
   }
 
