@@ -1110,6 +1110,7 @@ grow = [
   [492, "Read committed wake requests in standalone UIKit apps and restore the idle timer after the last foreground holder leaves (LLP 1172.008.001 D2)."],
   [-42, "Retain the last accepted UIKit viewport sample and place fallback split columns in one pass (LLP 1245.000 S1 and LLP 1212.003 D2)."],
   [768, "Prepare UIKit button configurations and pass their immutable metrics to the session or worker (LLP 1258.004)."],
+  [11, "Repaint a retained UIKit card when it finishes inheriting a sheet's appearance."],
 ]
 
 [[piece]]
