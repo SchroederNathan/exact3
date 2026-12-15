@@ -26,6 +26,10 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("list.window-insets", "put padding and gap on the row wrapper inside the virtualized `<list>` rather than `padding`/`gap` directly on `<list>`"),
         ("handlers.event.transformgeometry", r#"If you only need the release, remove `transformDragFor` and `transformgeometry`. Put `gesture="photo-transform()"` and `transformrelease=` on the moving element."#),
         ("handlers.refresh-target", "attach `refresh=` only on `<scroll>` or `<list>` nodes"),
+        ("value.prop.navigationDetent", "use ascending space-separated sheet heights such as `medium large`, `45% large`, `300 large` or `fit-content large` in every branch"),
+        ("value.prop.navigationGrabber", "choose `visible`, `hidden` or `auto` in every branch"),
+        ("prop.navigationDetent", "set `navigationDetent` on a dialog sheet or declare `detents` on the modal route"),
+        ("prop.navigationGrabber", "set `navigationGrabber` on a dialog sheet"),
         ("prop.refreshing-target", "attach `refreshing=` only on `<scroll>` or `<list>` nodes"),
     ] {
         if raw.contains(key) {
@@ -245,6 +249,23 @@ pub fn check_ios_plan(
             guidance: Some(r.guidance),
             nodes: r.nodes,
         });
+    }
+    if plan
+        .nodes
+        .iter()
+        .any(|node| node.node_type == NodeType::Svg as u8)
+    {
+        let (_, vector_refusals) = exact_vector::lower::lower_plan(plan, None);
+        refusals.extend(
+            vector_refusals
+                .into_iter()
+                .map(|issue| IosAdmissionRefusal {
+                    key: Some("host.ios.vector".into()),
+                    message: format!("UIKit cannot draw {}", issue.what),
+                    guidance: Some(issue.fix),
+                    nodes: vec![NodesId(issue.site)],
+                }),
+        );
     }
     for (site, name) in crate::selection::style_refusals_for_product(plan, tier2, canvas) {
         refusals.push(IosAdmissionRefusal {

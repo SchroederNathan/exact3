@@ -187,6 +187,36 @@ fn refuses_uikit_unpresented_aria_roles_and_admits_presented_roles() {
 }
 
 #[test]
+fn ios_links_sheet_properties_only_on_dialogs() {
+    let source = r#"component App:
+  view:
+    main:
+      button commandfor="sheet" command="show-modal":
+        text "Open"
+      dialog id="sheet" navigationDetent="medium large" navigationGrabber="visible":
+        text "Contents"
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    let (dir, column) = compile_ios_plan(
+        r#"component App:
+  view:
+    main:
+      column navigationDetent="medium large" navigationGrabber="visible":
+        text "Contents"
+"#,
+    );
+    let refused = admit_ios_plan(&column, dir.path(), false).unwrap_err();
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.key.as_deref() == Some("prop.navigationDetent")
+                && r.message.contains("prop.navigationGrabber")),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn refuses_uikit_unpresented_popovers_and_admits_alertdialog_close_and_dialogs() {
     let (dir, popover_plan) = compile_ios_plan(
         "component App:\n  view:\n    main:\n      button(popovertarget=\"menu\"):\n        text(\"Open\")\n      column(id=\"menu\", popover=\"auto\"):\n        text(\"Item\")\n",
@@ -567,4 +597,27 @@ fn range_with_default_bounds_still_selects_the_form_control_row() {
         "component App:\n  view:\n    input type=\"range\" value=33 aria-label=\"Level\"\n",
     );
     assert!(exact_core_plan::needs_columns(&plan));
+}
+
+#[test]
+fn svg_path_admission_reports_the_vector_operand_with_and_without_paint() {
+    for paint in ["", " fill=\"gray\""] {
+        let source = format!(
+            "component App:\n  state pathData = \"M0 0 L100 100\"\n  view:\n    svg width=40 height=40 viewBox=\"0 0 100 100\":\n      path d=pathData{paint}\n"
+        );
+        let (dir, plan) = compile_ios_plan(&source);
+        let refused = admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+        let [issue] = refused.as_slice() else {
+            panic!("{refused:?}")
+        };
+        assert_eq!(issue.key.as_deref(), Some("host.ios.vector"));
+        assert_eq!(issue.nodes, [NodesId(1)]);
+        assert!(
+            issue.message.contains("dynamic") && issue.message.contains("d"),
+            "{issue:?}"
+        );
+        assert!(issue.guidance.is_some(), "{issue:?}");
+        let (dir, fixed) = compile_ios_plan(&source.replace("d=pathData", "d=\"M0 0 L100 100\""));
+        admit_ios_plan(&fixed, dir.path(), false).unwrap();
+    }
 }

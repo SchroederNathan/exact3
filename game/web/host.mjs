@@ -20,17 +20,19 @@ export async function open(canvas, options = {}) {
     if (closing && type !== 'stop') return reject(Error('session closed; fix: open a new game'));
     if (EMBED && (mountClose.retired || (options.signal?.aborted && !['stop', 'publishedAck'].includes(type)))) return reject(Error('mount cancelled; fix: mount a world before posting'));
     const id = ++sequence, message = record(type, { id, ...data });
+    if (EMBED && type === 'stop') mountClose.stop = id;
     pending.set(id, { resolve, reject, ...(BRIDGE ? { type, message: data.kind?.name === 'Message' } : {}) }); worker.postMessage(message, transfer);
   });
   const failure = (reason, acknowledge, fatal = false) => {
-    if ((EMBED && mountClose.retired) || reason?.reported || (fatal && failed)) return;
+    if ((EMBED && options.signal?.aborted) || reason?.reported || (fatal && failed)) return;
     if (fatal) failed = true;
     try { for (const p of pending.values()) p.reject(Object.assign(Error(reason), { reported: fatal })); pending.clear(); }
     finally { acknowledge?.(); }
     report(reason);
   };
   worker.onmessage = ({ data }) => {
-    if (EMBED && mountClose.retired) return;
+    // Between close and termination only the matching stop reply is live.
+    if (EMBED && (mountClose.retired || (mountClose.stop && (data?.type !== 'reply' || data.id !== mountClose.stop)))) return;
     try { data = record(data.type, data); } catch (error) { failure(String(error)); return; }
     if (FRAME_RATE && data.type === 'frameStats') return closing || failed || onFrame?.(data.value);
     if (BRIDGE && data.type === 'inputTaken') { for (const id of sends.keys()) if (id <= data.through) sends.delete(id); return; }
@@ -134,7 +136,7 @@ export async function open(canvas, options = {}) {
   let scaling = Promise.resolve();
   const rescale = (next = {}) => {
     const run = async () => {
-      if (closing) fail('session closed; fix: open a new game');
+      if (closing || (EMBED && options.signal?.aborted)) fail('session closed; fix: open a new game');
       if (next === null || typeof next !== 'object' || Array.isArray(next)) fail('invalid options; fix: pass { maxPixelRatio, renderScale }');
       if (!Object.keys(next).length) return { maxPixelRatio: scaled.max, renderScale: scaled.factor, ratio: facts.ratio };
       const chosen = checkScale(next.maxPixelRatio === undefined ? scaled.max : next.maxPixelRatio, next.renderScale === undefined ? scaled.factor : next.renderScale), nextFacts = size(chosen);
@@ -164,13 +166,20 @@ export async function open(canvas, options = {}) {
       press: name => action(name, true), release: name => action(name, false),
       send: (topic, value) => {
         if (closing) return Promise.reject(Error('session closed; fix: open a new game'));
-        let payload, size; const id = sequence + 1;
+        const refusal = (code, message) => Object.assign(Error(`${topic}: ${message}`), { code, topic });
+        if (!Object.hasOwn(messagesIn, topic)) throw refusal('game.invalid-input', 'unknown topic; fix: declare its shape');
+        if (sends.size >= 64) throw refusal('game.input-capacity', '64 messages wait for a tick; fix: wait for a tick');
+        const available = 65536 - [...sends.values()].reduce((a, b) => a + b, 0);
+        let payload, size;
         try {
-          if (sends.size >= 64) throw Error('64 messages wait for a tick; fix: wait for a tick');
-          if (!Object.hasOwn(messagesIn, topic)) throw Error('declare its shape');
-          size = encodedSize(value, messagesIn[topic], 65536 - [...sends.values()].reduce((a, b) => a + b, 0));
-          payload = [...encode(value, messagesIn[topic])];
-        } catch (error) { throw Error(`${topic}: ${error.message}; fix: use the declared message shape`); }
+          size = encodedSize(value, messagesIn[topic], 65536);
+          if (size <= available) payload = [...encode(value, messagesIn[topic])];
+        } catch (error) {
+          const message = error instanceof TypeError ? `${error.message}; fix: use the declared message shape` : String(error?.message ?? error);
+          throw refusal('game.invalid-input', message);
+        }
+        if (size > available) throw refusal('game.input-capacity', 'payload budget for this tick; fix: wait for a tick');
+        const id = sequence + 1;
         sends.set(id, size);
         return request('input', { kind: { name: 'Message', 0: { topic, payload } }, at: performance.now() }).catch(error => { sends.delete(id); throw error; });
       },

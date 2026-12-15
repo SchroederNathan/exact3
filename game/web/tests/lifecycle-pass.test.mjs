@@ -11,7 +11,7 @@ import { cases } from './lifecycle-pass-cases.mjs';
 import { instrument, emitted } from './lifecycle-instrument.mjs';
 
 const owner = new Owner();
-const sources = Object.fromEntries(await Promise.all(['host', 'worker', 'assets', 'refusal', 'embed', 'store', 'sound-worker', 'pages'].map(async name => [name, await readFile(`game/web/${name}.mjs`, 'utf8')])));
+const sources = Object.fromEntries(await Promise.all(['host', 'worker', 'assets', 'refusal', 'embed', 'store', 'sound-worker', 'pages', 'wire'].map(async name => [name, await readFile(`game/web/${name}.mjs`, 'utf8')])));
 function stored(s) {
   const seams = new Function('assert', 'DEVICE_PAGE', 'deviceSeams', s.pages.slice(s.pages.indexOf('export function pageSeams')).replace('export ', '') + '\nreturn pageSeams;')(assert, DEVICE_PAGE, deviceSeams);
   const host = embed => { const pair = { './host.mjs': s.host, './worker.mjs': s.worker }; seams(pair, { keys: {}, startText: '{}', store: { save: 'whole-save', settings: 'settings' }, embed }); return pair['./host.mjs']; };
@@ -76,7 +76,7 @@ function variant(bits, s = sources) {
   const pair = { './host.mjs': s.host, './worker.mjs': s.worker };
   const bare = gateSeams(pair, { keys: {}, startText: '{}', store: store && {}, embed: EMBED && {} }, SOUND, ASSETS, BRIDGE);
   for (const files of Object.values(bare)) for (const variants of Object.values(files)) for (const source of variants) parseAst(source);
-  const modules = Object.fromEntries(['assets', 'store', 'sound-worker', 'pages'].map(name => [`./${name}.mjs`, instrument(s[name], name)]));
+  const modules = Object.fromEntries(['assets', 'store', 'sound-worker', 'pages', 'wire'].map(name => [`./${name}.mjs`, instrument(s[name], name)]));
   return { store, source: instrument(pair['./worker.mjs'], 'worker'), refusalSource: instrument(s.refusal, 'refusal'), modules, flags: { BRIDGE, ASSETS, SOUND, EMBED } };
 }
 test('every generated capability kind stops at every startup await', async () => {
@@ -102,10 +102,10 @@ const seeds = [
   ['fatalRejections', 'host', '{ reported: fatal }', '{ reported: false }'],
   ['fatalRejections', 'embed', 'if (!error.reported) report(error)', 'report(error)'],
   ['refusals', 'embed', 'onError: options.onError && report', 'onError: reason => options.onError?.(reason)'],
-  ['refusals', 'host', 'if (reason?.reported || (fatal && failed)) return;\n    if (fatal) failed = true;', 'if (failed) return;\n    failed = true;'],
+  ['refusals', 'host', 'if ((EMBED && options.signal?.aborted) || reason?.reported || (fatal && failed)) return;\n    if (fatal) failed = true;', 'if ((EMBED && options.signal?.aborted) || failed) return;\n    failed = true;'],
   ['closedControls', 'host', "if (closing) return Promise.reject(Error('session closed; fix: open a new game'));", ''],
   ['closedControls', 'host', "send: (topic, value) => {\n        if (closing) return Promise.reject(Error('session closed; fix: open a new game'));", 'send: (topic, value) => {'],
-  ['refusals', 'host', 'if (reason?.reported || (fatal && failed)) return;', ''],
+  ['refusals', 'host', 'if ((EMBED && options.signal?.aborted) || reason?.reported || (fatal && failed)) return;', 'if (EMBED && options.signal?.aborted) return;'],
   ['fifthLoss', 'worker', 'if (++losses >= 5)', 'if (false)'],
   ['picturedRest', 'worker', '!recovering || suspended ||', '!recovering ||'],
   ['picturedRest', 'worker', 'turned.draw || repaint', 'turned.draw'],

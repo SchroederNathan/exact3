@@ -19,13 +19,14 @@ export async function pageHost(source, options = {}) {
       messages.push(data);
       if (dead) return;
       const reply = () => { if (data.type === 'stop') stops++; this.onmessage({ data: record('reply', { id: data.id, result: data.type === 'start' ? options.started ?? {} : {}, error: options.refuse && data.type === 'resize' ? `E0106: invalid size ${data.facts.width}; fix: use at most 8192 pixels` : '' }) }); };
-      if ((data.type === 'resize' && options.delay) || (data.type === 'start' && options.delayStart)) replies.push(reply); else queueMicrotask(reply);
+      if (options.hold?.includes(data.type) || (data.type === 'resize' && options.delay) || (data.type === 'start' && options.delayStart)) replies.push(reply); else queueMicrotask(reply);
     }
-    terminate() { dead = true; }
+    terminate() { dead = true; options.onTerminate?.(); }
   }
-  const env = { ...flags, ...options.flags, ...options.env, Worker, record, actions: ['move'], messagesIn: { commands: 'Str' }, publications: {}, publication: () => ({ convert: value => value }), encode: () => { options.encoded?.(); return []; }, encodedSize: () => 1, devicePixelRatio: 1, console: { error: e => { errors.push(String(e)); sinks.push('console'); } },
+  const env = { ...flags, ...options.flags, Worker, record, actions: ['move'], messagesIn: { commands: 'Str' }, publications: {}, publication: () => ({ convert: value => value }), encode: () => { options.encoded?.(); return []; }, encodedSize: () => 1, devicePixelRatio: 1, console: { error: e => { errors.push(String(e)); sinks.push('console'); } },
     ResizeObserver: class { constructor(fn) { observer = fn; } observe() {} disconnect() { callbacks.push('disconnect'); } },
     matchMedia: () => ({ addEventListener() {}, removeEventListener() { callbacks.push('unlisten'); } }),
+    ...options.env,
   };
   const open = compile(source.replace('PAGE_KEYS_SETUP', 'const keys = {};').replaceAll('import(', 'loadModule('), env, 'open');
   const opts = options.callback ? { onError: error => { errors.push(String(error)); sinks.push('callback'); } } : {};

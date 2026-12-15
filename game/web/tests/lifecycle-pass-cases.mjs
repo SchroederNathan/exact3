@@ -3,6 +3,28 @@ import { check, compile, deferred, gameWorker, pageHost, settled, turns } from '
 
 export const cases = {
   ...recoveryCases,
+  async inputCapacity(s) {
+    const codec = compile(s.wire, { BRIDGE: true }, '({ encode, encodedSize })');
+    const h = await pageHost(s.host, { flags: { BRIDGE: true, EMBED: true }, embed: s.embed,
+      env: { ...codec, bridgeWire: {}, decode: () => [{ kind: 5 }] } });
+    const receive = data => h.instance().onmessage({ data });
+    const inputs = () => h.messages.filter(message => message.type === 'input');
+    try {
+      receive({ type: 'published', history: 1, bytes: [] });
+      check(await h.game.ready, 'the generated embed is ready');
+      for (const [count, value] of [[64, 'x'], [32, 'x'.repeat(2044)]]) {
+        const before = inputs().length;
+        for (let i = 0; i < count; i++) await h.game.send('commands', value);
+        const error = await h.game.send('commands', 'retry').then(() => null, reason => reason);
+        check(error?.code === 'game.input-capacity' && error.topic === 'commands', 'full tick identifies its topic');
+        check(inputs().length === before + count, 'refusal posted nothing');
+        receive({ type: 'inputTaken', through: inputs().at(-1).id });
+        await h.game.send('commands', 'retry');
+        check(inputs().length === before + count + 1, 'the same send crosses on explicit retry');
+        receive({ type: 'inputTaken', through: inputs().at(-1).id });
+      }
+    } finally { await h.game.close(); h.remove(); }
+  },
   async refusals(s) {
     for (const bridge of [false, true]) for (const mounted of [false, true]) for (const callback of [false, true]) {
       const h = await pageHost(s.host, { flags: { BRIDGE: bridge, EMBED: mounted }, embed: mounted && s.embed, callback, refuse: true });
@@ -14,6 +36,50 @@ export const cases = {
         check(h.errors.filter(e => e === 'fatal').length === 1, 'one report for a fatal failure');
       } finally { await h.game.close(); h.remove(); }
     }
+  },
+  async closeDuringResize(s) {
+    const options = { flags: { EMBED: true }, embed: s.embed };
+    for (const delayStop of [false, true]) {
+      let expire, terminations = 0;
+      const env = {
+        setTimeout(fn, ms) { check(ms === 250, 'stop timeout'); expire = fn; return 1; },
+        clearTimeout() { expire = undefined; },
+      };
+      const hold = ['resize', 'input'];
+      if (delayStop) hold.push('stop');
+      const h = await pageHost(s.host, {
+        flags: { EMBED: true, BRIDGE: true }, embed: s.embed, hold, onTerminate: () => terminations++,
+        env: { ...env, bridgeWire: {}, decode: () => [{kind:5}] },
+      });
+      try {
+        h.instance().onmessage({ data: { type: 'published', history: 1, bytes: [] } });
+        check(await h.game.ready, 'mount started');
+        const results = [];
+        const watch = promise => promise.then(() => results.push('success'), e => results.push(String(e)));
+        watch(h.game.send('commands', 'update'));
+        watch(h.game.renderScale({ renderScale: 0.75 }));
+        watch(h.game.renderScale({ renderScale: 0.5 }));
+        await turns();
+        check(h.replies.length === 2, 'a send and one resize in flight and one queued');
+        h.game.close(); h.game.close();
+        await turns();
+        if (delayStop) { expire(); await turns(); }
+        check(results.length === 3 && results.every(e => /cancelled|closed/.test(e)), 'retired requests must reject');
+        for (const reply of h.replies) reply();
+        await turns();
+        check(results.length === 3 && !h.errors.length, 'late answers are ignored');
+        check(terminations === 1, 'retire once');
+      } finally { h.game.close(); h.remove(); }
+    }
+    const cold = await pageHost(s.host, { ...options, delayStart: true });
+    cold.game.close(); cold.replies[0]();
+    check(await cold.game.ready === false, 'closed start stays cancelled');
+    cold.remove();
+    const fresh = await pageHost(s.host, options);
+    try {
+      check(await fresh.game.ready, 'next mount started');
+      check((await fresh.game.renderScale({ renderScale: 0.5 })).ratio === 0.5, 'next mount resizes');
+    } finally { fresh.game.close(); fresh.remove(); }
   },
   async closedControls(s) {
     let encoded = 0;

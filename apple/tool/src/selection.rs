@@ -26,6 +26,7 @@ pub(crate) struct RequiredLinks {
     pub(crate) requests: Option<RequestFlag>,
     pub(crate) transport: Option<()>,
     pub(crate) router: Option<()>,
+    pub(crate) settings: Option<()>,
     pub(crate) lists: Option<ListFlag>,
     pub(crate) canvas: Option<()>,
     pub(crate) format: Option<()>,
@@ -192,6 +193,8 @@ fn scan_required_links(
         requests: requests.then(|| RequestFlag(needs_account())),
         transport: transport.then_some(()),
         router: plan.router.is_some().then_some(()),
+        settings: (!origin && plan.slots.iter().any(|s| s.persist && s.owner.is_none()))
+            .then_some(()),
         lists: lists.then_some(ListFlag(seek && lists)),
         canvas: node(NodeType::Canvas).then_some(()),
         format: format.then_some(()),
@@ -762,7 +765,7 @@ pub(crate) fn style_refusals_for_product(
     canvas: bool,
 ) -> Vec<(u32, &'static str)> {
     use exact_schema::StyleId;
-    let vectors = vector_sites(plan);
+    let vectors = exact_apple_stamp::classify::authored_vector_sites(plan);
     // An unrelated promotion can coexist with a native row. A promotion
     // inherited by the row or introduced within its content cannot.
     let mut promoted = std::collections::BTreeSet::new();

@@ -1123,8 +1123,8 @@
         "sheet-not-sheet"
       ],
       "infrastructure": false,
-      "find": "    controller.view = content\n    controller.modalPresentationStyle = r.kind == 3 ? .popover : .pageSheet\n    if r.kind == 1 {\n",
-      "replace": "    controller.view = content\n    controller.modalPresentationStyle =\n      r.kind == 3 ? .popover : host.seeded(\"sheet-not-sheet\") ? .fullScreen : .pageSheet\n    if r.kind == 1 {\n"
+      "find": "    controller.view = content\n    controller.modalPresentationStyle = r.kind == 3 ? .popover : .pageSheet\n    if let sheet = controller as? SheetController {\n",
+      "replace": "    controller.view = content\n    controller.modalPresentationStyle =\n      r.kind == 3 ? .popover : host.seeded(\"sheet-not-sheet\") ? .fullScreen : .pageSheet\n    if let sheet = controller as? SheetController {\n"
     },
     {
       "file": "Dialogs.swift",
@@ -2380,8 +2380,8 @@
         "viewport-never-insets"
       ],
       "infrastructure": false,
-      "find": "        let nestedHorizontal = isNestedHorizontalScroll(scroll)\n        let never = nestedHorizontal || (cover && !hasScrollInsetBar(route))\n        let policy: UIScrollView.ContentInsetAdjustmentBehavior = never ? .never : .automatic\n",
-      "replace": "        let nestedHorizontal = isNestedHorizontalScroll(scroll)\n        let never =\n          nestedHorizontal\n          || (cover && !hasScrollInsetBar(route)\n            && !seeded(\"measure-caltrain-home-automatic-insets\"))\n          || seeded(\"viewport-never-insets\")\n        let policy: UIScrollView.ContentInsetAdjustmentBehavior = never ? .never : .automatic\n"
+      "find": "      let never = cover && !hasScrollInsetBar(route)\n      let policy: UIScrollView.ContentInsetAdjustmentBehavior = never ? .never : .automatic\n",
+      "replace": "      let never =\n        (cover && !hasScrollInsetBar(route) && !seeded(\"measure-caltrain-home-automatic-insets\"))\n        || seeded(\"viewport-never-insets\")\n      let policy: UIScrollView.ContentInsetAdjustmentBehavior = never ? .never : .automatic\n"
     },
     {
       "file": "Viewport.swift",
@@ -2389,8 +2389,8 @@
         "viewport-loses-scroll-origin"
       ],
       "infrastructure": false,
-      "find": "          scroll.contentInsetAdjustmentBehavior = policy\n          if !created && policy == .automatic {\n            // UIKit changes the inset basis while keeping the raw offset.\n",
-      "replace": "          scroll.contentInsetAdjustmentBehavior = policy\n          if !created && policy == .automatic && !seeded(\"viewport-loses-scroll-origin\") {\n            // UIKit changes the inset basis while keeping the raw offset.\n"
+      "find": "      let returning = !created && policy == .automatic\n",
+      "replace": "      let returning = !created && policy == .automatic && !seeded(\"viewport-loses-scroll-origin\")\n"
     },
     {
       "file": "Viewport.swift",
@@ -2398,8 +2398,8 @@
         "scroll-inset-extra-write"
       ],
       "infrastructure": false,
-      "find": "            operationWork[\"scroll-inset-writes\", default: 0] += 1\n          #endif\n",
-      "replace": "            operationWork[\"scroll-inset-writes\", default: 0] += 1\n            if seeded(\"scroll-inset-extra-write\") {\n              scroll.contentInsetAdjustmentBehavior = policy\n              operationWork[\"scroll-inset-writes\", default: 0] += 1\n            }\n          #endif\n"
+      "find": "        operationWork[\"scroll-inset-writes\", default: 0] += 1\n      #endif\n",
+      "replace": "        operationWork[\"scroll-inset-writes\", default: 0] += 1\n        if seeded(\"scroll-inset-extra-write\") {\n          scroll.contentInsetAdjustmentBehavior = policy\n          operationWork[\"scroll-inset-writes\", default: 0] += 1\n        }\n      #endif\n"
     },
     {
       "file": "Viewport.swift",
