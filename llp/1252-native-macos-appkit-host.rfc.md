@@ -147,7 +147,8 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - **One owner thread (main thread in Slice 1, matching iOS `SessionView`):** All `exact_session_*`, `exact_carrier_*`, `exact_session_font_ref`, scroll reports, and input posts run strictly on the main actor / main `DispatchQueue` (with `URLCarrier`'s `wire` queue performing network I/O asynchronously and posting completions back onto the main queue — never concurrently touching the session handle, `P2`/`P12`).
    - **Launch keys.** When a window becomes key or a focusable subtree changes, let the session view take keys if the window is still its own first responder. Preserve any live responder, including a field that received autofocus. A plain field earlier in document order must not capture list keys. A worker window can take keyboard focus before it has a scene. Hold its keystrokes through the first scene and deliver them to the resulting responder (LLP 1258.001 D2.1).
    - **Field blur ordering:** Record the field and generation when AppKit ends editing. Enqueue its blur before the next focus, key, shortcut, press or text input, or on the next main loop turn if idle. Drop the pending blur when the field retires. A window losing key status preserves logical focus. No input waits for an engine round trip (P2, LLP 1253.000 D3).
-   - **Field fonts.** The field exercises check the subject font before and after focus and the fonts of message, password and address fields. In light and dark appearances, the empty subject's placeholder must draw the same pixels as text with the same font and translucent color (LLP 1253.000 D3).
+   - **Field fonts.** The field exercises check the subject font before and after focus and the fonts of message, password and address fields. In light and dark appearances, the right-aligned subject’s placeholder must draw the same pixels as text with the same font and translucent color (LLP 1253.000 D3).
+   - **Field alignment.** Check alignment through a preview, a change in recipient padding and the handoff of a password editor. Keep the draft, selection and marked range on a style change. The next draft can reuse the recipient field with natural alignment.
    - **Field values.** The field exercises check the bytes submitted and restored for canonically equivalent Unicode text in a subject, note, password and recipient list (LLP 1253.000 D3 and D4).
    - **AppKit field-editor IME fencing:** Because an active `NSTextField` delegates typing to `window.fieldEditor(true, for: field)` (`field.currentEditor() as? NSTextView`), Slice 1b's `SceneField` checks `editor.hasMarkedText()` on `currentEditor()`, holds programmatic `stringValue` writes in `pendingValue` while composing (and preserves `editor.selectedRange` across echoing revisions), and calls `editor.inputContext?.discardMarkedText()` before `editor.unmarkText()` when committing composition on chords or blur.
    - A press on an eligible app command first finishes marked text in the active scene field. Let the input method release its candidate, then confirm the range only if it is still marked. Let AppKit publish the live input before posting the command. A synchronous edit may remove or disable the target, so validate the original generation again. Consume a shortcut whose target disappeared during the edit. Unhandled chords and editor operations stay with AppKit.
@@ -276,6 +277,37 @@ even if the stack underneath has more pages. A push inside that stack
 gets native Back with the same validation as a page in the window.
 At the modal root keep the authored actions and leave dismissal to the
 router. On return, restore the previous page and its toolbar together.
+
+#### Route content measurements
+
+A sheet group has one presentation. Each page that occupies it reports
+the settled content view’s bounds and safe area under its own mounted
+identity (LLP 1263.000 D3). Refresh the revealed page after a push or
+pop. Exclude space already occupied by native rows from the measured
+view. Leave automatic scroll adjustment with the scroll view.
+
+Keep the last admitted report per mount. When the worker queue fills,
+retain just the latest pending value, including a clear. Returning to
+the admitted value cancels a pending change. Retry on a worker drain,
+even without a scene. Drop retired generations. The engine checks
+generation again on delivery (LLP 1250.001 D2).
+
+While a page is attached, place its root at the sheet content origin.
+Stop accumulating ancestor offsets there when snapping descendants to
+pixels. When attaching or detaching changes the alignment, snap the
+mounted descendants again, even without a new measurement. A move by
+whole pixels carries them together. Keep a weak reference to the pane
+by node and generation. A push shares the pane and hides the previous
+page. A nested sheet has its own pane. Only the matching pane and
+generation can release a live page.
+Detach before ending the sheet if the page survives. Clearing a
+measurement alone leaves the page in place.
+
+The direct and worker `mail::list_navigation` exercises attach the pages
+to offscreen AppKit sheets. Check the native superview and window through
+a push, a nested presentation and both returns. The test drives the
+windows explicitly. Automatic presentation, toolbar ownership and focus
+restoration need a live window check.
 
 #### Opacity keyframes
 
@@ -1237,7 +1269,7 @@ symbol's natural size in points. For SVG, update the scale of the
 container, groups and shapes in place, preserving the baked paths.
 
 Reuse the current symbol while its source, size, scale, appearance,
-tint and paint mode match. An opaque monochrome tint preserves the
+fit, tint and paint mode match. An opaque monochrome tint preserves the
 symbol mask, so a new tint can use the displayed bitmap. After a
 translucent tint, draw the symbol again to restore the original mask.
 Apply tint through the alpha of the source for both raster images and
@@ -1283,6 +1315,15 @@ intrinsic measurement. If a bitmap allocation fails, retry on layout at
 the requested point size, even when the frame stays the same.
 The image test places a hexagon at its measured
 size, resizes it, then changes its font size and checks the new report.
+
+Fit the symbol within the bitmap before drawing it. Stretch for fill,
+preserve the aspect ratio for contain and cover, and center the natural
+size for none. Scale-down uses contain only if the symbol would exceed
+the box. Keep the bitmap the size of the box even when the drawing
+extends beyond it. At 1× and 2× the image test compares a contained
+paperclip with the padded original, and a covered one with the center
+third of an enlarged copy. Changing fit alone must replace a stale
+crop without sending a new size.
 
 The image test changes a 64-point square from contain to cover, doubles
 the scale and grows the square to 96 points. For a 512 by 256 source,

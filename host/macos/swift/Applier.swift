@@ -653,8 +653,7 @@ extension SessionView {
           size: fontSizePt, weight: weight, slant: clampInfo.slant, numeric: clampInfo.numeric,
           family: clampInfo.family)
       let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-      let alignRaw = ts?.alignment ?? 0
-      let alignment: NSTextAlignment = alignRaw == 0 ? .natural : textAlignment(alignRaw - 1)
+      let alignment = macTextAlignment(ts)
       let lh: CGFloat? = clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
@@ -704,8 +703,7 @@ extension SessionView {
           lineHeight: 0, slant: 0, whitespace: 0, family: 0)
       let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
       let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-      let alignRaw = ts?.alignment ?? 0
-      let alignment: NSTextAlignment = alignRaw == 0 ? .natural : textAlignment(alignRaw - 1)
+      let alignment = macTextAlignment(ts)
       let lh: CGFloat? = clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
@@ -829,6 +827,10 @@ extension SessionView {
   func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint) {
     guard let node = snapshot.node(id) else { return (self, .zero, .zero) }
     var frame = node.frame
+    let sheets = routeOwners.hasMounts
+    if sheets, let pane = routeOwners.pane(id, node.generation) {
+      return (pane, CGRect(origin: .zero, size: frame.size), .zero)
+    }
     var absOrigin = CGPoint(x: frame.minX, y: frame.minY)
     var at = snapshot.parent(id)
     var parent: NSView?
@@ -841,6 +843,8 @@ extension SessionView {
         frame.origin.y += CGFloat(pn.y)
       }
       if let pn = snapshot.node(pid) {
+        // Pixel snapping starts at the sheet content origin.
+        if sheets, routeOwners.pane(pid, pn.generation) != nil { break }
         absOrigin.x += CGFloat(pn.x)
         absOrigin.y += CGFloat(pn.y)
       }
@@ -985,6 +989,11 @@ extension SessionView {
       }
     }
   }
+}
+
+func macTextAlignment(_ style: ExactSceneTextStyle?) -> NSTextAlignment {
+  guard let raw = style?.alignment, raw != 0 else { return .natural }
+  return textAlignment(raw - 1)
 }
 
 private func mapAppKitRole(_ role: SceneRole, pressable: Bool) -> NSAccessibility.Role {

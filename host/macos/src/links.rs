@@ -249,6 +249,10 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         };
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
+            if selected.route_sheets {
+                header.push_str("int32_t exact_worker_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);\n");
+                swift.push_str("let exact_session_update_owner = exact_worker_update_owner\n");
+            }
             if selected.viewport {
                 header.push_str("int32_t exact_worker_resize_with_insets(void *, float, float, float, ExactSafeAreaInsets);\n");
                 header.push_str("bool exact_worker_viewport_cover(void *);\n");
@@ -1009,10 +1013,7 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
     let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
     let font = fonts.textFont(host, snapshot, id, ts, ts.map(snapshotTextStyleExtra))
     if field.font != font { field.font = font }
-    if let input = field as? SceneTextField {
-      let alignRaw = ts?.alignment ?? 0
-      input.applyAlignmentSafely(alignRaw == 0 ? .natural : textAlignment(alignRaw - 1))
-    }
+    field.applyMacAlignment(macTextAlignment(ts))
     let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
     applyMacFieldBox(field, node, snapshot, dark)
     if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
@@ -1091,6 +1092,8 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
         swift.push_str(
             r#"    applyMacFieldBox(areaScroll, node, snapshot, dark)
     if macFieldSettled(host, node) { area.applyControlledValue(snapshot.text(id)) }
+    let alignment = macTextAlignment(ts)
+    if area.alignment != alignment { area.alignment = alignment }
     let hints = snapshotFieldHints(snapshot, id)
     areaScroll.writingSettings = MacWritingSettings(hints)
     if let hints {
