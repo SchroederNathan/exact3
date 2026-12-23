@@ -127,3 +127,56 @@ fn eager_percentage_height_updates_the_scene_and_scroll_range() {
         assert_eq!((pos.offset, pos.maximum), (maximum, maximum));
     }
 }
+
+#[test]
+fn a_full_width_list_keeps_its_scroll_range_in_a_root_row() {
+    for viewport in [320., 60.] {
+        for column in [
+            exact_kernel_style::style::metrics::Column::Web,
+            exact_kernel_style::style::metrics::Column::Ios,
+        ] {
+            let plan = contract::compile(
+                r#"component App:
+  view:
+    row width=120:
+      list listStyle="none" width="100%" height=40 overflow-y="auto":
+        for i in range(3) key=i:
+          view height=24
+"#,
+            )
+            .unwrap();
+            let mut inputs = host(sample(viewport));
+            inputs.column = column;
+            let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, inputs).unwrap();
+            engine.open("/").unwrap();
+            let mut scene = Snapshot::default();
+            let ack = received(&mut engine, &mut scene);
+            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            let row = scene.item(scene.tables().roots[0]).unwrap();
+            let list = scene.item(row.children[0]).unwrap();
+            assert_eq!(list.node.width, 120.);
+            let extent = scene
+                .row::<exact_scene::ScrollExtent>(list.node.node)
+                .unwrap()
+                .0;
+            assert_eq!(extent.height - list.node.height, 32.);
+            assert_eq!(
+                engine.post(Event::Scroll {
+                    node: list.node.node,
+                    motion: ScrollMotion::End,
+                    position: None,
+                }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            let Cause::Event(Event::Scroll {
+                position: Some(pos),
+                ..
+            }) = engine.turns(0).last().unwrap().cause
+            else {
+                panic!("missing scroll position");
+            };
+            assert_eq!((pos.offset, pos.maximum), (32., 32.));
+        }
+    }
+}

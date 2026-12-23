@@ -508,3 +508,108 @@ fn eager_percentage_height_reads_only_the_enclosing_item() {
     let gaps = admit(&wire).unwrap().missing;
     assert_eq!(gaps.get("list.row-percentage-height"), Some(&1), "{gaps:?}");
 }
+
+#[test]
+fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
+    use exact_core::layout_seam::Constraints;
+    use exact_core_plan::StyleColumn;
+
+    let source = r#"component App:
+  view:
+    row width=120:
+      list listStyle="none" height=40 width="100%":
+        view width="100%" height=24
+"#;
+    let frames = |source: &str, column| {
+        let plan = compile(source);
+        let gaps = admit(&plan).unwrap().missing;
+        assert!(gaps.is_empty(), "{gaps:?} {source}");
+        let session = super::boot(&plan, 1, Constraints::new(320 * 64, 640 * 64), column).unwrap();
+        let scene = session.reader();
+        (0..scene.len())
+            .map(|i| scene.node_at(i).unwrap().layout.unwrap().rect.width)
+            .collect::<Vec<_>>()
+    };
+    for column in [StyleColumn::Web, StyleColumn::Ios] {
+        let percentage = frames(source, column);
+        let literal = frames(&source.replace(r#"width="100%""#, "width=120"), column);
+        let auto_item = frames(
+            &source.replace(r#" width="100%" height=24"#, " height=24"),
+            column,
+        );
+        let clamped = frames(
+            &source.replace("row width=120:", "row width=120 min-width=200:"),
+            column,
+        );
+        assert_eq!(percentage, literal, "{column:?}");
+        assert_eq!(auto_item, percentage, "{column:?}");
+        assert_eq!(clamped, [200 * 64, 200 * 64, 200 * 64]);
+        assert_eq!(percentage, [120 * 64, 120 * 64, 120 * 64]);
+    }
+    let refuse = |source: &str| {
+        let gaps = admit(&compile(source)).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{source}");
+    };
+    for source in [
+        source.replace(r#"height=40 width="100%""#, "height=40 width=0"),
+        source.replace("row width=120:", "row:"),
+        source.replace("row width=120:", "row width=\"100%\":"),
+        source.replace("row width=120:", "row width=0 min-width=120:"),
+        source.replace(r#"width="100%""#, r#"width="100%" flex=1"#),
+        source.replace(
+            "row width=120:",
+            "row width=120 min-width=200:\n      view width=80",
+        ),
+        source
+            .replace("component App:", "component App:\n  state wide = true")
+            .replace("row width=120:", "row width=(wide ? 120 : 0):"),
+    ] {
+        refuse(&source);
+    }
+    refuse(
+        r#"component App:
+  view:
+    view:
+      row width=120:
+        list listStyle="none" height=40 width="100%":
+          view width="100%" height=24
+"#,
+    );
+    refuse(
+        r#"component App:
+  state show = true
+  view:
+    column:
+      if show:
+        row width=120:
+          list listStyle="none" height=40 width="100%":
+            view width="100%" height=24
+"#,
+    );
+    refuse(&source.replace(
+        "row width=120:\n      list",
+        "row width=120 padding-left=8:\n      list",
+    ));
+    refuse(&source.replace(
+        "list listStyle=\"none\"",
+        "list listStyle=\"none\" margin-left=8",
+    ));
+    refuse(&source.replace(
+        "list listStyle=\"none\"",
+        "list listStyle=\"none\" position=\"absolute\"",
+    ));
+    refuse(&source.replace("row width=120:", "row width=120 max-width=100:"));
+    refuse(&source.replace(
+        "row width=120:\n      list",
+        "row width=120:\n      text \"sibling\"\n      list",
+    ));
+    refuse(&source.replace(
+        "row width=120:\n      list",
+        "row width=120:\n      view width=\"100%\"\n      list",
+    ));
+    let zero_sibling = source.replace(
+        "row width=120:\n      list",
+        "row width=120:\n      view width=0\n      list",
+    );
+    assert!(admit(&compile(&zero_sibling)).unwrap().missing.is_empty());
+}
