@@ -520,13 +520,12 @@ enum FlexRole {
     Sibling,
 }
 
-// The row supplies a lower bound in layout units. The port takes the row's
-// resolved width, so every nonzero sibling would overcommit the row.
-fn flex_units(p: &Plan, id: NodesId, role: FlexRole, parent_width: Option<i32>) -> Option<i32> {
+fn valid_flex_box(p: &Plan, id: NodesId, role: FlexRole) -> Option<()> {
     use StyleId::*;
     let row = role == FlexRole::Row;
     let mut seen = exact_schema::StyleMask::EMPTY;
     let (mut width, mut minimum) = (None, None);
+    let mut percentage = false;
     for b in bindings(p, id) {
         if b.kind == BindingKind::Prop {
             if !placed_by_parent(&b) {
@@ -558,7 +557,7 @@ fn flex_units(p: &Plan, id: NodesId, role: FlexRole, parent_width: Option<i32>) 
             FlexDirection if row && matches!(v.as_str(), Some("row" | "row-reverse")) => {}
             Width if v.as_str() == Some("100%") => match role {
                 FlexRole::Row => return None,
-                FlexRole::Port => width = Some(parent_width?),
+                FlexRole::Port => percentage = true,
                 FlexRole::Sibling => return None,
             },
             Width => width = Some(layout_units(&v)?),
@@ -567,10 +566,11 @@ fn flex_units(p: &Plan, id: NodesId, role: FlexRole, parent_width: Option<i32>) 
         }
     }
     if row {
-        return Some(width?.max(minimum.unwrap_or(0)));
+        return (width? > 0).then_some(());
     }
-    match (width, minimum) {
-        (Some(n), None | Some(0)) if n > 0 || role == FlexRole::Sibling => Some(n),
+    match role {
+        FlexRole::Port if percentage && width.is_none() && minimum.unwrap_or(0) == 0 => Some(()),
+        FlexRole::Sibling if width == Some(0) && minimum.unwrap_or(0) == 0 => Some(()),
         _ => None,
     }
 }
@@ -589,16 +589,11 @@ fn positive_flex_width(p: &Plan, port: NodesId) -> bool {
     {
         return false;
     }
-    let row_width = style(p, row, StyleId::Width)
-        .and_then(|b| crate::literal_value(p, &b))
-        .and_then(|v| layout_units(&v));
-    if !row_width.is_some_and(|width| width > 0) {
+    if valid_flex_box(p, row, FlexRole::Row).is_none()
+        || valid_flex_box(p, port, FlexRole::Port).is_none()
+    {
         return false;
     }
-    let Some(mut available) = flex_units(p, row, FlexRole::Row, None) else {
-        return false;
-    };
-    let parent_width = available;
     for (i, node) in p
         .nodes
         .iter()
@@ -617,11 +612,7 @@ fn positive_flex_width(p: &Plan, port: NodesId) -> bool {
         } else {
             FlexRole::Sibling
         };
-        let Some(required) = flex_units(p, id, role, Some(parent_width)) else {
-            return false;
-        };
-        available -= required;
-        if available < 0 {
+        if valid_flex_box(p, id, role).is_none() {
             return false;
         }
     }

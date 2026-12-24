@@ -130,21 +130,21 @@ fn eager_percentage_height_updates_the_scene_and_scroll_range() {
 
 #[test]
 fn a_full_width_list_keeps_its_scroll_range_in_a_root_row() {
-    for viewport in [320., 60.] {
-        for column in [
-            exact_kernel_style::style::metrics::Column::Web,
-            exact_kernel_style::style::metrics::Column::Ios,
-        ] {
-            let plan = contract::compile(
-                r#"component App:
+    let plan = contract::compile(
+        r#"component App:
   view:
     row width=120:
       list listStyle="none" width="100%" height=40 overflow-y="auto":
         for i in range(3) key=i:
           view height=24
 "#,
-            )
-            .unwrap();
+    )
+    .unwrap();
+    for viewport in [320., 60.] {
+        for column in [
+            exact_kernel_style::style::metrics::Column::Web,
+            exact_kernel_style::style::metrics::Column::Ios,
+        ] {
             let mut inputs = host(sample(viewport));
             inputs.column = column;
             let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, inputs).unwrap();

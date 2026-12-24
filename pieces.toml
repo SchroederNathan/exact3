@@ -1840,7 +1840,7 @@ grow = [
   [8, "Publish a border pattern row only for sides that draw dots or dashes (LLP 1172.023.000)."],
   [19, "Expand implied style metrics before selecting the border painter for open, dotted or dashed styles."],
   [3, "Use the operation tag for root-relative corners alongside rotation operands (LLP 1190 C5 and LLP 1172.012 E1)."],
-  [113, "Admit full-width eager lists in fixed root flex rows (#408)."],
+  [106, "Admit full-width eager lists in fixed root flex rows (#408)."],
 ]
 
 [[piece]]

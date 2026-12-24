@@ -532,7 +532,10 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
     };
     for column in [StyleColumn::Web, StyleColumn::Ios] {
         let percentage = frames(source, column);
-        let literal = frames(&source.replace(r#"width="100%""#, "width=120"), column);
+        let literal = frames(
+            &source.replace(r#"height=40 width="100%""#, "height=40 width=120"),
+            column,
+        );
         let auto_item = frames(
             &source.replace(r#" width="100%" height=24"#, " height=24"),
             column,
@@ -555,7 +558,10 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
         source.replace("row width=120:", "row:"),
         source.replace("row width=120:", "row width=\"100%\":"),
         source.replace("row width=120:", "row width=0 min-width=120:"),
-        source.replace(r#"width="100%""#, r#"width="100%" flex=1"#),
+        source.replace(
+            r#"height=40 width="100%""#,
+            r#"height=40 width="100%" flex=1"#,
+        ),
         source.replace(
             "row width=120:",
             "row width=120 min-width=200:\n      view width=80",
