@@ -551,7 +551,11 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
     }
     let refuse = |source: &str| {
         let gaps = admit(&compile(source)).unwrap().missing;
-        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{source}");
+        assert_eq!(
+            gaps.get("list.eager-cross-size"),
+            Some(&1),
+            "{source} {gaps:?}"
+        );
     };
     for source in [
         source.replace(r#"height=40 width="100%""#, "height=40 width=0"),
@@ -590,6 +594,27 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
         row width=120:
           list listStyle="none" height=40 width="100%":
             view width="100%" height=24
+"#,
+    );
+    refuse(
+        r#"component App:
+  state show = true
+  view:
+    row width=120:
+      if show:
+        view width=80
+      list listStyle="none" height=40 width="100%":
+        view width="100%" height=24
+"#,
+    );
+    refuse(
+        r#"component App:
+  view:
+    row width=120:
+      for i in range(1) key=i:
+        view width=80
+      list listStyle="none" height=40 width="100%":
+        view width="100%" height=24
 "#,
     );
     refuse(&source.replace(
