@@ -598,6 +598,18 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
     );
     refuse(
         r#"component App:
+  view:
+    row width=120:
+      Wide()
+      list listStyle="none" height=40 width="100%":
+        view width="100%" height=24
+component Wide:
+  view:
+    view width=200 flex-shrink=0
+"#,
+    );
+    refuse(
+        r#"component App:
   state show = true
   view:
     row width=120:
@@ -643,4 +655,10 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
         "row width=120:\n      view width=0\n      list",
     );
     assert!(admit(&compile(&zero_sibling)).unwrap().missing.is_empty());
+    for column in [StyleColumn::Web, StyleColumn::Ios] {
+        assert_eq!(
+            frames(&zero_sibling, column),
+            [120 * 64, 0, 120 * 64, 120 * 64]
+        );
+    }
 }
